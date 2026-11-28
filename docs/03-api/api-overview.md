@@ -186,7 +186,7 @@ Planned operations:
 | Verify token    | POST   | `/api/v1/auth/token/verify/`     |
 | Current user    | GET    | `/api/v1/auth/me/`               |
 
-JWT authentication is implemented using SimpleJWT. Access tokens expire after 15 minutes and refresh tokens after 7 days. Successful refresh operations rotate the refresh token and blacklist the submitted token. Frontend token storage and logout semantics remain to be finalized.
+JWT authentication is implemented using SimpleJWT. Access tokens expire after 15 minutes and refresh tokens after 7 days. Successful refresh operations rotate the refresh token and blacklist the submitted token. The approved frontend strategy keeps access tokens in JavaScript memory and refresh tokens in `sessionStorage`. Frontend logout clears local tokens and authentication state; it does not revoke an already-issued access token. See `docs/02-system-design/frontend-architecture.md` for the session initialization and refresh failure lifecycle.
 
 ### 5.2 Conversations
 
@@ -244,7 +244,7 @@ The exact persistence and error-handling behavior will be specified during imple
 
 Protected endpoints use JWT-based authentication.
 
-The frontend will attach the required authentication credential to protected API requests according to the final token-storage design.
+The frontend attaches its in-memory access token to protected API requests using the centralized Axios client. Refresh-token storage and rotation are handled according to the approved frontend authentication architecture.
 
 Conceptual request:
 
@@ -412,7 +412,7 @@ Gemini API calls should be mocked in ordinary automated tests so that tests do n
 | ----------------------- | ------------------------------------ |
 | REST architecture       | Planned                              |
 | API versioning          | Defined                              |
-| Authentication strategy | JWT implemented; token storage and logout pending |
+| Authentication strategy | JWT implemented; frontend token storage and local logout semantics defined |
 | Conversation endpoints  | Proposed                             |
 | Message endpoints       | Proposed                             |
 | Error conventions       | Proposed                             |

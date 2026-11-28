@@ -574,12 +574,28 @@ The frontend must follow these rules:
 
 The centralized Axios client owns token attachment and refresh coordination.
 
-During application startup, authentication must begin in an explicit initializing state:
+During application startup, authentication must begin in an explicit `initializing` state. The authentication state model is:
 
-1. If a refresh token exists in `sessionStorage`, attempt session restoration before protected route decisions or protected API requests proceed.
-2. After a successful refresh, retrieve the current user from the authenticated `/auth/me/` endpoint before marking the session authenticated.
-3. If no refresh token exists, or refresh or user retrieval fails, clear local authentication state and finish initialization as unauthenticated.
-4. Route guards must wait for initialization to finish rather than briefly rendering protected content or redirecting prematurely.
+| State | Meaning |
+| --- | --- |
+| `initializing` | Session restoration or initial authentication verification is in progress. |
+| `authenticated` | The current user has been successfully retrieved and verified. |
+| `unauthenticated` | No usable authenticated session is available. |
+| `initialization_error` | A temporary failure prevents the frontend from determining the session status. |
+
+Startup behavior:
+
+1. If no refresh token exists in `sessionStorage`, transition directly to `unauthenticated` without calling the refresh endpoint.
+2. If a refresh token exists, attempt session restoration before protected route decisions or protected API requests proceed.
+3. If refresh succeeds, immediately store the newly rotated refresh token and keep the returned access token in memory. Then request the authenticated `/auth/me/` endpoint.
+4. If `/auth/me/` succeeds, store the current user and transition to `authenticated`.
+5. If refresh returns a definitive authentication rejection (`401`), clear local authentication state and transition to `unauthenticated`.
+6. If refresh fails because of a network error, timeout, or server-side failure (`5xx`), preserve the stored refresh token, clear any unusable in-memory access token, and transition to `initialization_error`. Do not treat a temporary infrastructure failure as proof that the session is invalid.
+7. If `/auth/me/` returns `401` after a successful refresh, clear local authentication state and transition to `unauthenticated`.
+8. If `/auth/me/` fails because of a network error, timeout, or server-side failure (`5xx`), preserve the tokens and transition to `initialization_error`. Retrying user retrieval must reuse the access token already obtained; it must not unnecessarily refresh again.
+9. An `initialization_error` must provide a retry path. Route guards must wait during `initializing`, allow access only when `authenticated`, and must not redirect to login merely because the session status is temporarily unknown.
+
+Refresh-token rotation creates an important uncertainty: the backend may successfully rotate and blacklist the submitted refresh token even if the response never reaches the browser. In that case, the browser may retain an obsolete token. Do not assume that preserving a token after a transport failure means it is still valid. Do not retry refresh indefinitely. If a subsequent refresh attempt receives a definitive `401`, clear local authentication state and transition to `unauthenticated`.
 
 After initialization, apply the following request lifecycle:
 
@@ -589,8 +605,9 @@ After initialization, apply the following request lifecycle:
 4. After a successful refresh, update both token locations and retry each eligible original request at most once.
 5. Mark retried requests so a second `401` cannot start an infinite refresh loop.
 6. Do not invoke refresh recursively for login, registration, or refresh requests.
-7. If refresh fails, clear the refresh token from `sessionStorage`, clear the in-memory access token, and transition authentication state to unauthenticated.
-8. Do not automatically replay a request after refresh failure.
+7. If refresh returns a definitive authentication rejection (`401`), clear the refresh token from `sessionStorage`, clear the in-memory access token and authenticated user, and transition to `unauthenticated`.
+8. If refresh fails because of a network error, timeout, or server-side failure (`5xx`), preserve the stored refresh token, clear the unusable in-memory access token, and transition to `initialization_error`. Require an explicit retry; do not automatically start repeated refresh attempts.
+9. For either failure category, reject the original failed request. Do not automatically replay it after refresh failure.
 
 ### 12.5 Logout and Revocation Semantics
 

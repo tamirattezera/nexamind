@@ -252,7 +252,13 @@ The access token must not be persisted in browser storage. The refresh token is 
 
 The refresh token remains accessible to JavaScript. An XSS vulnerability could expose it and compromise the user's session. This strategy is a deliberate initial implementation choice, not equivalent to HttpOnly-cookie protection.
 
-The frontend must use a centralized API client to attach access tokens, coordinate concurrent refresh attempts through one shared operation, update the rotated refresh token, retry eligible failed requests at most once, and clear local authentication state when refresh fails.
+The frontend must use a centralized API client to attach access tokens, coordinate concurrent refresh attempts through one shared operation, update the rotated refresh token, and retry eligible failed requests at most once. If a refresh returns a definitive authentication rejection (`401`), clear local authentication state. If refresh fails because of a network error, timeout, or server-side failure (`5xx`), preserve the stored refresh token, clear the unusable in-memory access token, and transition to `initialization_error`. Do not automatically replay the original failed request after refresh failure.
+
+Authentication initialization uses four explicit states: `initializing`, `authenticated`, `unauthenticated`, and `initialization_error`. A missing refresh token results in `unauthenticated`. A definitive refresh rejection (`401`) clears local tokens and results in `unauthenticated`. Network errors, timeouts, and server failures (`5xx`) during refresh result in `initialization_error`; the frontend preserves the stored refresh token and provides a retry path rather than treating temporary unavailability as proof of invalid authentication.
+
+After a successful refresh, the frontend stores the rotated refresh token and retrieves `/auth/me/` before entering `authenticated`. A `401` from `/auth/me/` clears local authentication state. A temporary network, timeout, or server failure during user retrieval preserves tokens and allows `/auth/me/` to be retried using the already-issued access token without unnecessarily refreshing again.
+
+Because the backend may rotate and blacklist a refresh token even when its response is lost, a refresh transport failure can leave the browser holding an obsolete token. The frontend must not assume that the preserved token remains valid or retry indefinitely. A subsequent definitive refresh rejection clears local authentication state.
 
 The current backend does not provide a logout or access-token revocation endpoint. Frontend logout clears local tokens and authentication state; it does not revoke an already-issued access token. Such an access token may remain valid until its 15-minute expiration.
 
