@@ -30,6 +30,7 @@ from apps.conversations.services.exceptions import (
     IdempotencyKeyReused,
 )
 
+from .conversation_pagination import ConversationPagination
 from .models import ChatTurn, Conversation, Message
 from .pagination import MessageCursorPagination
 from .serializers import (
@@ -43,9 +44,13 @@ class ConversationListCreateView(ListCreateAPIView):
     """List and create conversations for the authenticated user."""
 
     serializer_class = ConversationSerializer
+    pagination_class = ConversationPagination
 
     def get_queryset(self):
-        return Conversation.objects.filter(user=self.request.user)
+        return Conversation.objects.filter(user=self.request.user).order_by(
+            "-updated_at",
+            "-id",
+        )
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)

@@ -2,6 +2,7 @@ import { Link, Outlet, useNavigate } from "react-router-dom";
 import "../../App.css";
 import useAuth from "../../features/auth/hooks/useAuth";
 import AccountMenu from "./AccountMenu";
+import ConversationList from "../../features/chat/components/ConversationList";
 
 function AppLayout() {
   const { logout, user } = useAuth();
@@ -23,8 +24,8 @@ function AppLayout() {
         </Link>
 
         <div className="sidebar-section">
-          <p className="sidebar-label">Workspace</p>
-          <p className="sidebar-empty">Your conversations will appear here.</p>
+          <p className="sidebar-label">Conversations</p>
+          <ConversationList />
         </div>
 
         <div className="sidebar-footer">

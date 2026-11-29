@@ -367,14 +367,134 @@ class ConversationListCreateAPITests(APITestCase):
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(len(response.data["results"]), 1)
         self.assertEqual(
-            response.data[0]["id"],
+            response.data["results"][0]["id"],
             str(own_conversation.id),
         )
         self.assertEqual(
-            response.data[0]["title"],
+            response.data["results"][0]["title"],
             "My conversation",
+        )
+
+    def test_conversations_are_ordered_newest_first_across_pages(self):
+        older = Conversation.objects.create(
+            user=self.user,
+            title="Older conversation",
+        )
+        middle = Conversation.objects.create(
+            user=self.user,
+            title="Middle conversation",
+        )
+        newest = Conversation.objects.create(
+            user=self.user,
+            title="Newest conversation",
+        )
+
+        now = timezone.now()
+        Conversation.objects.filter(pk=older.pk).update(
+            updated_at=now - timedelta(days=2)
+        )
+        Conversation.objects.filter(pk=middle.pk).update(
+            updated_at=now - timedelta(days=1)
+        )
+        Conversation.objects.filter(pk=newest.pk).update(
+            updated_at=now
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        first_page = self.client.get(
+            self.url,
+            {"page": 1, "page_size": 2},
+        )
+
+        self.assertEqual(first_page.status_code, status.HTTP_200_OK)
+        self.assertEqual(first_page.data["count"], 3)
+        self.assertIsNone(first_page.data["previous"])
+        self.assertIsNotNone(first_page.data["next"])
+        self.assertEqual(
+            [item["title"] for item in first_page.data["results"]],
+            ["Newest conversation", "Middle conversation"],
+        )
+
+        second_page = self.client.get(
+            self.url,
+            {"page": 2, "page_size": 2},
+        )
+
+        self.assertEqual(second_page.status_code, status.HTTP_200_OK)
+        self.assertIsNotNone(second_page.data["previous"])
+        self.assertIsNone(second_page.data["next"])
+        self.assertEqual(
+            [item["title"] for item in second_page.data["results"]],
+            ["Older conversation"],
+        )
+
+    def test_default_page_size_is_twenty(self):
+        for index in range(21):
+            Conversation.objects.create(
+                user=self.user,
+                title=f"Conversation {index}",
+            )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 21)
+        self.assertEqual(len(response.data["results"]), 20)
+        self.assertIsNone(response.data["previous"])
+        self.assertIsNotNone(response.data["next"])
+
+    def test_requested_page_size_is_capped_at_one_hundred(self):
+        for index in range(101):
+            Conversation.objects.create(
+                user=self.user,
+                title=f"Conversation {index}",
+            )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(
+            self.url,
+            {"page_size": 500},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 101)
+        self.assertEqual(len(response.data["results"]), 100)
+        self.assertIsNotNone(response.data["next"])
+
+    def test_equal_update_timestamps_use_id_as_stable_tiebreaker(self):
+        conversations = [
+            Conversation.objects.create(
+                user=self.user,
+                title=f"Conversation {index}",
+            )
+            for index in range(3)
+        ]
+
+        common_timestamp = timezone.now()
+        Conversation.objects.filter(
+            user=self.user,
+        ).update(updated_at=common_timestamp)
+
+        expected_ids = sorted(
+            [str(conversation.id) for conversation in conversations],
+            reverse=True,
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["id"] for item in response.data["results"]],
+            expected_ids,
         )
 
     def test_authenticated_user_can_create_conversation(self):
@@ -417,7 +537,10 @@ class ConversationListCreateAPITests(APITestCase):
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data, [])
+        self.assertEqual(response.data["count"], 0)
+        self.assertIsNone(response.data["next"])
+        self.assertIsNone(response.data["previous"])
+        self.assertEqual(response.data["results"], [])
 
 
 class MessageModelTests(TestCase):

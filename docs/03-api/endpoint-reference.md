@@ -290,10 +290,10 @@ All conversation endpoints require authentication.
 
 Query parameters:
 
-| Parameter | Type    | Required | Description                |
-| --------- | ------- | -------- | -------------------------- |
-| page      | integer | No       | Requested page             |
-| page_size | integer | No       | Number of records per page |
+| Parameter | Type    | Required | Description                                      |
+| --------- | ------- | -------- | ------------------------------------------------ |
+| page      | integer | No       | Requested page; defaults to page 1               |
+| page_size | integer | No       | Records per page; defaults to 20, maximum is 100 |
 
 Expected response:
 
@@ -321,9 +321,17 @@ Expected response:
 }
 ```
 
+Pagination behavior:
+
+- The response uses the standard paginated envelope: `count`, `next`, `previous`, and `results`.
+- The default page size is 20 conversations.
+- Clients may request a custom `page_size`, capped at 100.
+- Invalid page numbers return `404`.
+
 Ordering:
 
-- Most recently updated conversations first.
+- Conversations are ordered by `updated_at` descending.
+- Conversation UUID is ordered descending as a deterministic tie-breaker when update timestamps are equal.
 
 Authorization:
 
