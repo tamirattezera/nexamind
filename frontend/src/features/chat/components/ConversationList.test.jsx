@@ -9,15 +9,12 @@ vi.mock("../services/conversationService", () => ({
   getConversations: vi.fn(),
 }));
 
-function renderConversationList() {
+function renderConversationList(initialEntry = "/chat") {
   return render(
-    <MemoryRouter initialEntries={["/chat"]}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/chat" element={<ConversationList />} />
-        <Route
-          path="/chat/:conversationId"
-          element={<h1>Conversation workspace</h1>}
-        />
+        <Route path="/chat/:conversationId" element={<ConversationList />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -37,6 +34,7 @@ describe("ConversationList", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
   it("does not update state when a page request resolves after unmount", async () => {
     let resolveNextPage;
 
@@ -72,6 +70,7 @@ describe("ConversationList", () => {
 
     await Promise.resolve();
   });
+
   it("prevents duplicate requests when Load more is clicked rapidly", async () => {
     let resolveNextPage;
 
@@ -151,6 +150,23 @@ describe("ConversationList", () => {
     expect(
       screen.getByRole("link", { name: "Second conversation" }),
     ).not.toBeNull();
+  });
+
+  it("marks only the current conversation as active", async () => {
+    getConversations.mockResolvedValue(firstPage);
+
+    renderConversationList("/chat/conversation-1");
+
+    const activeLink = await screen.findByRole("link", {
+      name: "First conversation",
+    });
+    const inactiveLink = screen.getByRole("link", {
+      name: "Second conversation",
+    });
+
+    expect(activeLink.getAttribute("aria-current")).toBe("page");
+    expect(activeLink.className).toContain("conversation-list-link--active");
+    expect(inactiveLink.hasAttribute("aria-current")).toBe(false);
   });
 
   it("shows an error and retries the initial request", async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 import { getConversations } from "../services/conversationService";
 
 function ConversationList() {
@@ -120,13 +120,15 @@ function ConversationList() {
       <ul className="conversation-list-items">
         {conversations.map((conversation) => (
           <li key={conversation.id}>
-            <Link
-              className="conversation-list-link"
+            <NavLink
+              className={({ isActive }) =>
+                `conversation-list-link${isActive ? " conversation-list-link--active" : ""}`
+              }
               to={`/chat/${conversation.id}`}
               title={conversation.title}
             >
               {conversation.title}
-            </Link>
+            </NavLink>
           </li>
         ))}
       </ul>
@@ -141,11 +143,7 @@ function ConversationList() {
             {loadingMore ? "Loading..." : "Load more"}
           </button>
 
-          {loadMoreError && (
-            <p role="alert">
-              {loadMoreError}
-            </p>
-          )}
+          {loadMoreError && <p role="alert">{loadMoreError}</p>}
         </div>
       )}
     </div>
