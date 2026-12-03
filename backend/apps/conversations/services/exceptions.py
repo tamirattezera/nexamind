@@ -29,3 +29,7 @@ class GenerationRateLimitExceeded(Exception):
         super().__init__(
             "The generation submission rate limit has been exceeded."
         )
+
+
+class FirstMessageOperationConsistencyError(RuntimeError):
+    """Raised when persisted operation records violate lifecycle invariants."""
