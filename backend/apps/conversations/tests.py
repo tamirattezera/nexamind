@@ -778,6 +778,7 @@ class ConversationDetailAPITests(APITestCase):
             self.conversation.title,
             "Updated conversation title",
         )
+        self.assertEqual(self.conversation.title_source, "manual")
         self.assertEqual(self.conversation.user, self.user)
 
     def test_other_user_cannot_update_conversation(self):

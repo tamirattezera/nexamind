@@ -79,6 +79,13 @@ class ConversationDetailView(RetrieveUpdateDestroyAPIView):
             finally:
                 self._lock_conversation_for_update = False
 
+    def perform_update(self, serializer):
+        update_fields = serializer.validated_data
+        if "title" in update_fields:
+            serializer.save(title_source="manual")
+        else:
+            serializer.save()
+
     def destroy(self, request, *args, **kwargs):
         with transaction.atomic():
             self._lock_conversation_for_update = True
