@@ -1,8 +1,18 @@
+from datetime import timedelta
 import uuid
 
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
+
+from .idempotency import validate_uuid4_idempotency_key
+
+
+OPERATION_RETENTION_DAYS = 30
+
+
+def first_message_operation_expiry():
+    return timezone.now() + timedelta(days=OPERATION_RETENTION_DAYS)
 
 
 class Conversation(models.Model):
@@ -19,6 +29,14 @@ class Conversation(models.Model):
         db_index=False,
     )
     title = models.CharField(max_length=255)
+    title_source = models.CharField(
+        max_length=6,
+        choices=[
+            ("auto", "Automatic"),
+            ("manual", "Manual"),
+        ],
+        default="auto",
+    )
     custom_instructions = models.TextField(
         blank=True,
         null=True,
@@ -38,6 +56,10 @@ class Conversation(models.Model):
             models.CheckConstraint(
                 condition=~models.Q(title__regex=r"^\s*$"),
                 name="conv_title_not_blank",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(title_source__in=["auto", "manual"]),
+                name="conv_title_source_valid",
             ),
         ]
 
@@ -325,3 +347,172 @@ class GenerationSubmission(models.Model):
 
     def __str__(self):
         return f"Generation submission by user {self.user_id}"
+
+
+class FirstMessageOperation(models.Model):
+    class Status(models.TextChoices):
+        ACCEPTED = "ACCEPTED", "Accepted"
+        GENERATING = "GENERATING", "Generating"
+        TITLE_GENERATING = "TITLE_GENERATING", "Title generating"
+        COMPLETED = "COMPLETED", "Completed"
+        FAILED = "FAILED", "Failed"
+        CONVERSATION_DELETED = "CONVERSATION_DELETED", "Conversation deleted"
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    user_key = models.CharField(max_length=64)
+    user_key_version = models.PositiveSmallIntegerField()
+    idempotency_key = models.UUIDField(
+        validators=[validate_uuid4_idempotency_key],
+    )
+    request_fingerprint = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+    )
+    fingerprint_version = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+    )
+
+    conversation = models.ForeignKey(
+        Conversation,
+        on_delete=models.SET_NULL,
+        related_name="first_message_operations",
+        null=True,
+        blank=True,
+    )
+    chat_turn = models.OneToOneField(
+        ChatTurn,
+        on_delete=models.SET_NULL,
+        related_name="first_message_operation",
+        null=True,
+        blank=True,
+    )
+
+    status = models.CharField(
+        max_length=24,
+        choices=Status.choices,
+        default=Status.ACCEPTED,
+    )
+    failure_code = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+    )
+    failure_http_status = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    state_changed_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField(default=first_message_operation_expiry)
+    tombstoned_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user_key", "idempotency_key"],
+                name="fmo_userkey_idem_uniq",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(user_key__regex=r"^[0-9a-f]{64}$"),
+                name="fmo_user_key_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        tombstoned_at__isnull=False,
+                        request_fingerprint__isnull=True,
+                        fingerprint_version__isnull=True,
+                    )
+                    | models.Q(
+                        tombstoned_at__isnull=True,
+                        request_fingerprint__isnull=False,
+                        request_fingerprint__regex=r"^[0-9a-f]{64}$",
+                        fingerprint_version__isnull=False,
+                        fingerprint_version__gt=0,
+                    )
+                ),
+                name="fmo_fingerprint_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    status__in=[
+                        "ACCEPTED",
+                        "GENERATING",
+                        "TITLE_GENERATING",
+                        "COMPLETED",
+                        "FAILED",
+                        "CONVERSATION_DELETED",
+                    ]
+                ),
+                name="fmo_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        tombstoned_at__isnull=True,
+                        status="FAILED",
+                        failure_code__isnull=False,
+                        failure_http_status__isnull=False,
+                    )
+                    | (
+                        models.Q(tombstoned_at__isnull=True)
+                        & ~models.Q(status="FAILED")
+                        & models.Q(
+                            failure_code__isnull=True,
+                            failure_http_status__isnull=True,
+                        )
+                    )
+                    | models.Q(
+                        tombstoned_at__isnull=False,
+                        failure_code__isnull=True,
+                        failure_http_status__isnull=True,
+                    )
+                ),
+                name="fmo_failure_metadata_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(tombstoned_at__isnull=True)
+                    | models.Q(
+                        status__in=[
+                            "COMPLETED",
+                            "FAILED",
+                            "CONVERSATION_DELETED",
+                        ],
+                        request_fingerprint__isnull=True,
+                        fingerprint_version__isnull=True,
+                        conversation__isnull=True,
+                        chat_turn__isnull=True,
+                        failure_code__isnull=True,
+                        failure_http_status__isnull=True,
+                    )
+                ),
+                name="fmo_tombstone_scrubbed",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["user_key_version", "user_key", "idempotency_key"],
+                name="fmo_userver_key_idem_idx",
+            ),
+            models.Index(
+                fields=["expires_at", "status"],
+                name="fmo_expiry_status_idx",
+            ),
+            models.Index(
+                fields=["status", "state_changed_at"],
+                name="fmo_status_changed_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"First-message operation {self.id} ({self.status})"

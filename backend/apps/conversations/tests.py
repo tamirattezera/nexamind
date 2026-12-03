@@ -216,6 +216,14 @@ class ConversationModelTests(TestCase):
             "Explain concepts step by step.",
         )
 
+    def test_new_conversation_defaults_to_automatic_title_source(self):
+        conversation = Conversation.objects.create(
+            user=self.user,
+            title="New conversation",
+        )
+
+        self.assertEqual(conversation.title_source, "auto")
+
     def test_custom_instructions_can_be_null(self):
         conversation = Conversation.objects.create(
             user=self.user,
