@@ -29,6 +29,16 @@ environ.Env.read_env(BASE_DIR.parent / ".env")
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = env("DJANGO_SECRET_KEY")
 
+# Dedicated, versioned HMAC keys for pseudonymous first-message operation identity.
+FIRST_MESSAGE_USER_KEY_VERSION = env.int(
+    "FIRST_MESSAGE_USER_KEY_VERSION",
+    default=1,
+)
+FIRST_MESSAGE_USER_KEY_SECRETS = env.json(
+    "FIRST_MESSAGE_USER_KEY_SECRETS",
+    default={},
+)
+
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool("DJANGO_DEBUG", default=False)
 

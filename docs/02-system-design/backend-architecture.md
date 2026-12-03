@@ -789,11 +789,33 @@ Incoming requests must be validated before application operations or provider ca
 
 Database credentials, JWT secrets, and Gemini API credentials must be managed through secure backend configuration.
 
-### 16.5 Data Isolation
+### 16.5 First-Message Operation Identity and Key Rotation
+
+The first-message operation workflow derives a pseudonymous user identity using HMAC-SHA256. The derivation uses a version-specific domain separator so that keys are scoped to this purpose and different key versions produce distinct identities.
+
+The following controls apply:
+
+- `FIRST_MESSAGE_USER_KEY_SECRETS` must contain dedicated, cryptographically random secrets of at least 32 bytes. These secrets must not reuse Django's `SECRET_KEY`, JWT signing keys, Gemini credentials, or other application secrets.
+- `FIRST_MESSAGE_USER_KEY_VERSION` identifies the active positive integer key version.
+- Each operation stores both its derived `user_key` and the corresponding `user_key_version`. The raw user identifier must not be stored in `user_key`.
+- The configured keyring must retain every historical secret needed to resolve existing operations. Do not remove an older version while operations or retained tombstones still depend on it.
+- Historical resolution must derive candidate identities using each retained version and match the stored key together with its version. A key match without a matching version is not sufficient.
+
+**Rotation and deployment sequence**
+
+1. Generate a new dedicated secret and add it to the configured keyring while retaining all required historical secrets.
+2. Drain and stop all application writers using the old active key version. Confirm that old-version writers can no longer accept first-message operations.
+3. Activate the new positive key version and deploy or restart the application with the complete retained keyring.
+4. Verify new writes use the new version and historical operations remain resolvable.
+5. Retain the old secret until the operation and tombstone retention policy confirms it is no longer needed.
+
+Historical lookup preserves access to operations created under retained versions; it does **not** make concurrent old-version and new-version writers safe. Activating a new version while old writers can still accept operations can create inconsistent identity behavior and duplicate logical operations. Writer drainage is therefore a deployment requirement, not an optional optimization.
+
+### 16.6 Data Isolation
 
 Queries must be scoped to authorized users.
 
-### 16.6 CORS and HTTPS
+### 16.7 CORS and HTTPS
 
 CORS must be configured for the intended frontend origin.
 
@@ -801,7 +823,7 @@ Production communication must use HTTPS.
 
 CORS is a browser cross-origin policy, not a replacement for authentication or authorization.
 
-### 16.7 Security Documentation
+### 16.8 Security Documentation
 
 Detailed controls and threats will be expanded in:
 
