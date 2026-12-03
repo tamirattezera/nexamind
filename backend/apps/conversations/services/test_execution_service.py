@@ -24,8 +24,15 @@ from apps.ai.providers.gemini import (
     ProviderTimeoutError,
     ProviderUnavailableError,
 )
-from apps.conversations.models import ChatTurn, Conversation, Message
+from apps.conversations.models import (
+    ChatTurn,
+    Conversation,
+    FirstMessageOperation,
+    GenerationSubmission,
+    Message,
+)
 from apps.conversations.services.contracts import (
+    AcceptedFirstMessage,
     AcceptedGeneration,
     ReplayedGeneration,
 )
@@ -100,6 +107,42 @@ class ExecuteGenerationTests(TransactionTestCase):
             response_id="response-test-123",
         )
 
+    def create_first_message_operation(self, *, status=None):
+        return FirstMessageOperation.objects.create(
+            user_key="a" * 64,
+            user_key_version=1,
+            idempotency_key=self.chat_turn.idempotency_key,
+            request_fingerprint="b" * 64,
+            fingerprint_version=1,
+            conversation=self.conversation,
+            chat_turn=self.chat_turn,
+            status=status or FirstMessageOperation.Status.ACCEPTED,
+        )
+
+    def create_accepted_first_message(self):
+        submission = GenerationSubmission.objects.create(user=self.user)
+        operation = self.create_first_message_operation()
+        accepted = AcceptedFirstMessage(
+            conversation=self.conversation,
+            user_message=self.user_message,
+            chat_turn=self.chat_turn,
+            generation_submission=submission,
+            operation=operation,
+        )
+        return accepted, operation
+
+    def make_title_result(self, text):
+        return GenerationResult(
+            text=text,
+            model_name="gemini-test-model",
+            input_tokens=10,
+            output_tokens=6,
+            total_tokens=16,
+            thinking_tokens=1,
+            finish_reason="STOP",
+            response_id="title-response-test",
+        )
+
     @patch("apps.conversations.services.execution_service.generate_response")
     @patch("apps.conversations.services.execution_service.prepare_generation_execution")
     def test_successfully_persists_assistant_response(
@@ -156,6 +199,285 @@ class ExecuteGenerationTests(TransactionTestCase):
             1,
         )
 
+    @patch("apps.conversations.services.execution_service.generate_response")
+    @patch("apps.conversations.services.execution_service.prepare_generation_execution")
+    def test_successful_execution_moves_linked_operation_to_title_generating(
+        self,
+        prepare_execution,
+        generate_response,
+    ):
+        from apps.conversations.services.execution_service import execute_generation
+
+        operation = self.create_first_message_operation()
+        prepare_execution.return_value = self.execution_input
+        generate_response.return_value = self.generation_result
+
+        result = execute_generation(self.accepted)
+
+        self.chat_turn.refresh_from_db()
+        operation.refresh_from_db()
+        self.conversation.refresh_from_db()
+
+        self.assertEqual(result.status, ChatTurn.Status.COMPLETED)
+        self.assertIsNotNone(self.chat_turn.assistant_message_id)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.TITLE_GENERATING,
+        )
+        self.assertIsNone(operation.failure_code)
+        self.assertIsNone(operation.failure_http_status)
+        self.assertEqual(self.conversation.title, "Execution service tests")
+        prepare_execution.assert_called_once_with(self.chat_turn)
+        generate_response.assert_called_once_with(
+            self.execution_input.request,
+            config=self.execution_input.config,
+        )
+
+    def test_success_persistence_rolls_back_if_operation_transition_fails(self):
+        from apps.conversations.services.execution_service import _persist_success
+
+        claim_id = uuid.uuid4()
+        self.chat_turn.execution_claim_id = claim_id
+        self.chat_turn.execution_claimed_at = timezone.now()
+        self.chat_turn.save(
+            update_fields=["execution_claim_id", "execution_claimed_at"],
+        )
+        operation = self.create_first_message_operation(
+            status=FirstMessageOperation.Status.GENERATING,
+        )
+
+        real_save = FirstMessageOperation.save
+
+        def violate_operation_constraint(instance, *args, **kwargs):
+            instance.failure_http_status = 500
+            return real_save(instance, *args, **kwargs)
+
+        with patch.object(
+            FirstMessageOperation,
+            "save",
+            new=violate_operation_constraint,
+        ):
+            with self.assertRaises(IntegrityError):
+                _persist_success(
+                    chat_turn_id=self.chat_turn.pk,
+                    conversation_id=self.conversation.pk,
+                    claim_id=claim_id,
+                    generation_result=self.generation_result,
+                )
+
+        self.chat_turn.refresh_from_db()
+        operation.refresh_from_db()
+        self.assertEqual(self.chat_turn.status, ChatTurn.Status.IN_PROGRESS)
+        self.assertIsNone(self.chat_turn.assistant_message_id)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.GENERATING,
+        )
+        self.assertEqual(
+            Message.objects.filter(
+                conversation=self.conversation,
+                role=Message.Role.ASSISTANT,
+            ).count(),
+            0,
+        )
+
+    def test_operation_does_not_transition_if_chat_turn_success_save_fails(self):
+        from apps.conversations.services.execution_service import _persist_success
+
+        claim_id = uuid.uuid4()
+        self.chat_turn.execution_claim_id = claim_id
+        self.chat_turn.execution_claimed_at = timezone.now()
+        self.chat_turn.save(
+            update_fields=["execution_claim_id", "execution_claimed_at"],
+        )
+        operation = self.create_first_message_operation(
+            status=FirstMessageOperation.Status.GENERATING,
+        )
+        assistant_message_count = Message.objects.filter(
+            conversation=self.conversation,
+            role=Message.Role.ASSISTANT,
+        ).count()
+        persisted_claimed_at = self.chat_turn.execution_claimed_at
+
+        with patch(
+            "apps.conversations.services.execution_service.ChatTurn.save",
+            side_effect=RuntimeError("ChatTurn persistence failed"),
+        ):
+            with patch(
+                "apps.conversations.services.execution_service."
+                "transition_first_message_operation",
+            ) as transition_operation:
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "ChatTurn persistence failed",
+                ):
+                    _persist_success(
+                        chat_turn_id=self.chat_turn.pk,
+                        conversation_id=self.conversation.pk,
+                        claim_id=claim_id,
+                        generation_result=self.generation_result,
+                    )
+
+        self.chat_turn.refresh_from_db()
+        operation.refresh_from_db()
+        self.assertEqual(self.chat_turn.status, ChatTurn.Status.IN_PROGRESS)
+        self.assertIsNone(self.chat_turn.assistant_message_id)
+        self.assertEqual(self.chat_turn.execution_claim_id, claim_id)
+        self.assertEqual(self.chat_turn.execution_claimed_at, persisted_claimed_at)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.GENERATING,
+        )
+        self.assertIsNone(operation.failure_code)
+        self.assertIsNone(operation.failure_http_status)
+        self.assertEqual(
+            Message.objects.filter(
+                conversation=self.conversation,
+                role=Message.Role.ASSISTANT,
+            ).count(),
+            assistant_message_count,
+        )
+        transition_operation.assert_not_called()
+
+    def test_execution_claim_moves_linked_operation_to_generating(self):
+        from apps.conversations.services.execution_service import (
+            _acquire_execution_claim,
+        )
+
+        operation = self.create_first_message_operation()
+
+        chat_turn, claim_id = _acquire_execution_claim(
+            chat_turn_id=self.chat_turn.pk,
+            conversation_id=self.conversation.pk,
+        )
+
+        operation.refresh_from_db()
+        self.assertEqual(chat_turn.pk, self.chat_turn.pk)
+        self.assertIsNotNone(claim_id)
+        self.assertIsNotNone(chat_turn.execution_claim_id)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.GENERATING,
+        )
+
+    def test_execution_claim_rolls_back_if_operation_update_fails(self):
+        from apps.conversations.services.execution_service import (
+            _acquire_execution_claim,
+        )
+
+        operation = self.create_first_message_operation()
+
+        real_save = FirstMessageOperation.save
+
+        def violate_generating_constraint(instance, *args, **kwargs):
+            if instance.status == FirstMessageOperation.Status.GENERATING:
+                instance.failure_code = "AI_PROVIDER_ERROR"
+            return real_save(instance, *args, **kwargs)
+
+        with patch.object(
+            FirstMessageOperation,
+            "save",
+            new=violate_generating_constraint,
+        ):
+            with self.assertRaises(IntegrityError):
+                _acquire_execution_claim(
+                    chat_turn_id=self.chat_turn.pk,
+                    conversation_id=self.conversation.pk,
+                )
+
+        self.chat_turn.refresh_from_db()
+        operation.refresh_from_db()
+        self.assertIsNone(self.chat_turn.execution_claim_id)
+        self.assertIsNone(self.chat_turn.execution_claimed_at)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.ACCEPTED,
+        )
+
+    def test_rejected_execution_claim_does_not_change_linked_operation(self):
+        from apps.conversations.services.execution_service import (
+            _acquire_execution_claim,
+        )
+
+        assistant_message = Message.objects.create(
+            conversation=self.conversation,
+            role=Message.Role.ASSISTANT,
+            content="Already completed.",
+        )
+        self.chat_turn.status = ChatTurn.Status.COMPLETED
+        self.chat_turn.assistant_message = assistant_message
+        self.chat_turn.completed_at = timezone.now()
+        self.chat_turn.save()
+        operation = self.create_first_message_operation()
+
+        with self.assertRaises(ValueError):
+            _acquire_execution_claim(
+                chat_turn_id=self.chat_turn.pk,
+                conversation_id=self.conversation.pk,
+            )
+
+        operation.refresh_from_db()
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.ACCEPTED,
+        )
+
+    def test_generation_failure_synchronizes_linked_operation_metadata(self):
+        operation = self.create_first_message_operation()
+
+        self.assert_generation_failed(
+            ProviderTimeoutError("secret provider details"),
+            "AI_PROVIDER_TIMEOUT",
+            "The AI provider request timed out.",
+        )
+
+        operation.refresh_from_db()
+        self.assertEqual(operation.status, FirstMessageOperation.Status.FAILED)
+        self.assertEqual(operation.failure_code, self.chat_turn.error_code)
+        self.assertEqual(operation.failure_code, "AI_PROVIDER_TIMEOUT")
+        self.assertEqual(operation.failure_http_status, 504)
+
+    def test_failure_transition_rolls_back_chat_turn_when_operation_update_fails(self):
+        operation = self.create_first_message_operation()
+
+        real_save = FirstMessageOperation.save
+
+        def violate_failure_constraint(instance, *args, **kwargs):
+            if instance.status == FirstMessageOperation.Status.FAILED:
+                instance.failure_http_status = None
+            return real_save(instance, *args, **kwargs)
+
+        with patch.object(
+            FirstMessageOperation,
+            "save",
+            new=violate_failure_constraint,
+        ):
+            with patch(
+                "apps.conversations.services.execution_service."
+                "prepare_generation_execution",
+                return_value=self.execution_input,
+            ):
+                with patch(
+                    "apps.conversations.services.execution_service.generate_response",
+                    side_effect=ProviderError("provider failed"),
+                ):
+                    with self.assertRaises(IntegrityError):
+                        from apps.conversations.services.execution_service import (
+                            execute_generation,
+                        )
+
+                        execute_generation(self.accepted)
+
+        self.chat_turn.refresh_from_db()
+        operation.refresh_from_db()
+        self.assertEqual(self.chat_turn.status, ChatTurn.Status.IN_PROGRESS)
+        self.assertEqual(self.chat_turn.error_code, None)
+        self.assertIsNotNone(self.chat_turn.execution_claim_id)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.GENERATING,
+        )
+
     def assert_generation_failed(
         self,
         exception,
@@ -183,7 +505,49 @@ class ExecuteGenerationTests(TransactionTestCase):
                     prepare_execution.return_value = self.execution_input
                     generate_response.side_effect = exception
 
-                execute_generation(self.accepted)
+                with self.assertLogs(
+                    "apps.conversations.services.execution_service",
+                    level="ERROR",
+                ) as captured:
+                    execute_generation(self.accepted)
+
+        expected_log_messages = {
+            "AI_PROVIDER_TIMEOUT": "Gemini generation timed out.",
+            "AI_PROVIDER_ERROR": "Gemini generation failed.",
+            "INTERNAL_SERVER_ERROR": (
+                "Generation configuration failed."
+                if preparation_error
+                else "Unexpected generation execution failure."
+            ),
+        }
+
+        expected_log_message = expected_log_messages[expected_error_code]
+
+        self.assertTrue(
+            any(
+                expected_log_message in message
+                for message in captured.output
+            )
+        )
+        combined_log_output = "\n".join(captured.output)
+
+        self.assertTrue(
+            any(
+                exception.__class__.__name__ in message
+                for message in captured.output
+            ),
+            "Expected the exception class to be logged.",
+        )
+        self.assertIn(
+            "execution_service.py",
+            combined_log_output,
+            "Expected traceback frame locations in the log.",
+        )
+        self.assertNotIn(
+            "secret",
+            combined_log_output.lower(),
+            "Exception messages must not leak into application logs.",
+        )
 
         self.chat_turn.refresh_from_db()
 
@@ -274,6 +638,299 @@ class ExecuteGenerationTests(TransactionTestCase):
                 execute_generation(replay)
 
         generate_response.assert_not_called()
+
+    def test_completion_rejects_noncompleted_chat_turn_and_rolls_back(self):
+        from apps.conversations.services.execution_service import (
+            FirstMessageExecutionConsistencyError,
+            _persist_first_message_completion,
+        )
+
+        accepted, operation = self.create_accepted_first_message()
+        operation.status = FirstMessageOperation.Status.TITLE_GENERATING
+        operation.save(update_fields=["status"])
+
+        original_title = self.conversation.title
+
+        with self.assertRaises(FirstMessageExecutionConsistencyError):
+            _persist_first_message_completion(
+                chat_turn_id=self.chat_turn.pk,
+                conversation_id=self.conversation.pk,
+                title="Must not be persisted",
+            )
+
+        self.chat_turn.refresh_from_db()
+        operation.refresh_from_db()
+        self.conversation.refresh_from_db()
+
+        self.assertEqual(self.chat_turn.status, ChatTurn.Status.IN_PROGRESS)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.TITLE_GENERATING,
+        )
+        self.assertEqual(self.conversation.title, original_title)
+
+    def test_completion_rejects_completed_chat_turn_without_assistant_message(self):
+        from types import SimpleNamespace
+
+        from apps.conversations.services.execution_service import (
+            FirstMessageExecutionConsistencyError,
+            _persist_first_message_completion,
+        )
+
+        accepted, operation = self.create_accepted_first_message()
+        operation.status = FirstMessageOperation.Status.TITLE_GENERATING
+        operation.save(update_fields=["status"])
+
+        invalid_chat_turn = SimpleNamespace(
+            status=ChatTurn.Status.COMPLETED,
+            assistant_message_id=None,
+        )
+
+        with (
+            patch(
+                "apps.conversations.services.execution_service._lock_chat_turn",
+                return_value=invalid_chat_turn,
+            ),
+            self.assertRaises(FirstMessageExecutionConsistencyError),
+        ):
+            _persist_first_message_completion(
+                chat_turn_id=self.chat_turn.pk,
+                conversation_id=self.conversation.pk,
+                title="Must not be persisted",
+            )
+
+        operation.refresh_from_db()
+        self.conversation.refresh_from_db()
+
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.TITLE_GENERATING,
+        )
+        self.assertEqual(
+            self.conversation.title,
+            "Execution service tests",
+        )
+
+    def test_accepted_first_message_generates_title_and_completes_operation(self):
+        from apps.conversations.services.execution_service import (
+            execute_generation,
+        )
+
+        accepted, operation = self.create_accepted_first_message()
+        title_result = self.make_title_result(
+            "Django Transaction Fundamentals"
+        )
+
+        with (
+            patch(
+                "apps.conversations.services.execution_service.prepare_generation_execution",
+                return_value=self.execution_input,
+            ) as prepare_execution,
+            patch(
+                "apps.conversations.services.execution_service.generate_response",
+                side_effect=[self.generation_result, title_result],
+            ) as generate_response,
+        ):
+            result = execute_generation(accepted)
+
+        self.assertEqual(result.pk, self.chat_turn.pk)
+        self.assertEqual(result.status, ChatTurn.Status.COMPLETED)
+
+        operation.refresh_from_db()
+        self.conversation.refresh_from_db()
+
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.COMPLETED,
+        )
+        self.assertEqual(
+            self.conversation.title,
+            "Django Transaction Fundamentals",
+        )
+        self.assertEqual(self.conversation.title_source, "auto")
+
+        prepare_execution.assert_called_once()
+        self.assertEqual(generate_response.call_count, 2)
+
+        first_call = generate_response.call_args_list[0]
+        self.assertEqual(first_call.args, (self.execution_input.request,))
+        self.assertEqual(
+            first_call.kwargs,
+            {"config": self.execution_input.config},
+        )
+
+        title_call = generate_response.call_args_list[1]
+        title_request = title_call.args[0]
+        self.assertEqual(
+            [message.role for message in title_request.messages],
+            ["user", "assistant"],
+        )
+        self.assertEqual(
+            [message.content for message in title_request.messages],
+            [
+                self.user_message.content,
+                self.generation_result.text,
+            ],
+        )
+        self.assertEqual(title_call.kwargs["config"].timeout_ms, 5000)
+        self.assertEqual(title_call.kwargs["max_attempts"], 1)
+
+    def test_title_provider_error_uses_fallback_and_completes_operation(self):
+        from apps.conversations.services.execution_service import (
+            execute_generation,
+        )
+
+        accepted, operation = self.create_accepted_first_message()
+
+        with (
+            patch(
+                "apps.conversations.services.execution_service.prepare_generation_execution",
+                return_value=self.execution_input,
+            ),
+            patch(
+                "apps.conversations.services.execution_service.generate_response",
+                side_effect=[
+                    self.generation_result,
+                    ProviderError("title provider failure"),
+                ],
+            ) as generate_response,
+        ):
+            result = execute_generation(accepted)
+
+        operation.refresh_from_db()
+        self.conversation.refresh_from_db()
+
+        self.assertEqual(result.status, ChatTurn.Status.COMPLETED)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.COMPLETED,
+        )
+        self.assertEqual(
+            self.conversation.title,
+            "Explain Django transactions.",
+        )
+        self.assertEqual(generate_response.call_count, 2)
+        self.assertEqual(
+            generate_response.call_args_list[1].kwargs["max_attempts"],
+            1,
+        )
+
+    def test_title_timeout_uses_fallback_and_completes_operation(self):
+        from apps.conversations.services.execution_service import (
+            execute_generation,
+        )
+
+        accepted, operation = self.create_accepted_first_message()
+
+        with (
+            patch(
+                "apps.conversations.services.execution_service.prepare_generation_execution",
+                return_value=self.execution_input,
+            ),
+            patch(
+                "apps.conversations.services.execution_service.generate_response",
+                side_effect=[
+                    self.generation_result,
+                    ProviderTimeoutError("title request timed out"),
+                ],
+            ) as generate_response,
+        ):
+            result = execute_generation(accepted)
+
+        operation.refresh_from_db()
+        self.conversation.refresh_from_db()
+
+        self.assertEqual(result.status, ChatTurn.Status.COMPLETED)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.COMPLETED,
+        )
+        self.assertEqual(
+            self.conversation.title,
+            "Explain Django transactions.",
+        )
+        self.assertEqual(generate_response.call_count, 2)
+        self.assertEqual(
+            generate_response.call_args_list[1].kwargs["max_attempts"],
+            1,
+        )
+
+    def test_overlength_generated_title_uses_fallback(self):
+        from apps.conversations.services.execution_service import (
+            execute_generation,
+        )
+
+        accepted, operation = self.create_accepted_first_message()
+
+        with (
+            patch(
+                "apps.conversations.services.execution_service.prepare_generation_execution",
+                return_value=self.execution_input,
+            ),
+            patch(
+                "apps.conversations.services.execution_service.generate_response",
+                side_effect=[
+                    self.generation_result,
+                    self.make_title_result("T" * 256),
+                ],
+            ),
+        ):
+            result = execute_generation(accepted)
+
+        operation.refresh_from_db()
+        self.conversation.refresh_from_db()
+
+        self.assertEqual(result.status, ChatTurn.Status.COMPLETED)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.COMPLETED,
+        )
+        self.assertEqual(
+            self.conversation.title,
+            "Explain Django transactions.",
+        )
+        self.assertLessEqual(len(self.conversation.title), 255)
+
+    def test_manual_rename_during_title_generation_is_preserved(self):
+        from apps.conversations.services.execution_service import (
+            execute_generation,
+        )
+
+        accepted, operation = self.create_accepted_first_message()
+        title_result = self.make_title_result("Generated automatic title")
+
+        def generate_with_manual_rename(request, **kwargs):
+            if kwargs.get("max_attempts") == 1:
+                Conversation.objects.filter(pk=self.conversation.pk).update(
+                    title="User chosen title",
+                    title_source="manual",
+                )
+                return title_result
+            return self.generation_result
+
+        with (
+            patch(
+                "apps.conversations.services.execution_service.prepare_generation_execution",
+                return_value=self.execution_input,
+            ),
+            patch(
+                "apps.conversations.services.execution_service.generate_response",
+                side_effect=generate_with_manual_rename,
+            ),
+        ):
+            result = execute_generation(accepted)
+
+        operation.refresh_from_db()
+        self.conversation.refresh_from_db()
+
+        self.assertEqual(result.status, ChatTurn.Status.COMPLETED)
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.COMPLETED,
+        )
+        self.assertEqual(self.conversation.title, "User chosen title")
+        self.assertEqual(self.conversation.title_source, "manual")
+
 
     def test_completed_turn_is_rejected_without_provider_call(self):
         from apps.conversations.services.execution_service import (

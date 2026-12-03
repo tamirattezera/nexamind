@@ -5,7 +5,14 @@ from django.db.models import Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from apps.conversations.models import ChatTurn, Conversation
+from apps.conversations.models import (
+    ChatTurn,
+    Conversation,
+    FirstMessageOperation,
+)
+from apps.conversations.services.operation_lifecycle import (
+    transition_first_message_operation,
+)
 
 
 STALE_TURN_TIMEOUT = timedelta(seconds=120)
@@ -94,6 +101,11 @@ def _recover_one_stale_turn(*, chat_turn_id, now):
                 "execution_claim_id",
                 "execution_claimed_at",
             ]
+        )
+        transition_first_message_operation(
+            chat_turn,
+            status_value=FirstMessageOperation.Status.FAILED,
+            failure_code=chat_turn.error_code,
         )
 
         return True

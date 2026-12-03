@@ -1,18 +1,51 @@
+import logging
+import re
+import traceback
+import unicodedata
 import uuid
+from dataclasses import replace
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.utils import timezone
 
+from apps.ai.contracts import ConversationMessage, GenerationRequest
 from apps.ai.providers.gemini import (
     ProviderError,
     ProviderTimeoutError,
 )
 from apps.ai.services import generate_response
-from apps.conversations.models import ChatTurn, Conversation, Message
+from apps.conversations.models import (
+    ChatTurn,
+    Conversation,
+    FirstMessageOperation,
+    Message,
+)
 
-from .contracts import AcceptedGeneration
+from .acceptance import (
+    FIRST_MESSAGE_TITLE_MAX_LENGTH,
+    derive_initial_conversation_title,
+)
+from .contracts import AcceptedFirstMessage, AcceptedGeneration
 from .execution import prepare_generation_execution
+from .operation_lifecycle import transition_first_message_operation
+
+
+class FirstMessageExecutionConsistencyError(RuntimeError):
+    """Raised when first-message completion invariants are violated."""
+
+
+logger = logging.getLogger(__name__)
+
+
+def _log_generation_exception(message: str, exception: Exception) -> None:
+    """Log exception type and traceback frames without exception text."""
+    logger.error(
+        "%s (%s)\n%s",
+        message,
+        type(exception).__name__,
+        "".join(traceback.format_tb(exception.__traceback__)),
+    )
 
 
 _PROVIDER_TIMEOUT_CODE = "AI_PROVIDER_TIMEOUT"
@@ -73,6 +106,10 @@ def _acquire_execution_claim(*, chat_turn_id, conversation_id):
                 "execution_claimed_at",
             ]
         )
+        transition_first_message_operation(
+            chat_turn,
+            status_value=FirstMessageOperation.Status.GENERATING,
+        )
 
     return chat_turn, claim_id
 
@@ -114,6 +151,11 @@ def _persist_failure(
                 "execution_claim_id",
                 "execution_claimed_at",
             ]
+        )
+        transition_first_message_operation(
+            chat_turn,
+            status_value=FirstMessageOperation.Status.FAILED,
+            failure_code=chat_turn.error_code,
         )
 
     return chat_turn
@@ -173,20 +215,123 @@ def _persist_success(
                 "execution_claimed_at",
             ]
         )
+        transition_first_message_operation(
+            chat_turn,
+            status_value=FirstMessageOperation.Status.TITLE_GENERATING,
+        )
 
     return chat_turn
 
 
-def execute_generation(accepted: AcceptedGeneration) -> ChatTurn:
+def _normalize_generated_title(value: str) -> str | None:
+    """Normalize a provider title and reject blank or overlong results."""
+    if not isinstance(value, str):
+        return None
+
+    normalized = unicodedata.normalize("NFC", value)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+
+    if not normalized or len(normalized) > FIRST_MESSAGE_TITLE_MAX_LENGTH:
+        return None
+
+    return normalized
+
+
+def _generate_first_message_title(
+    *,
+    prompt: str,
+    assistant_response: str,
+    config,
+) -> str:
+    """Generate a title with one provider attempt and a strict five-second timeout."""
+    fallback = derive_initial_conversation_title(prompt)
+
+    request = GenerationRequest(
+        messages=(
+            ConversationMessage(role="user", content=prompt),
+            ConversationMessage(role="assistant", content=assistant_response),
+        ),
+        system_instruction=(
+            "Create a concise conversation title based on the user's original "
+            "prompt and the assistant's response. Return only the title, with "
+            "no quotation marks, explanation, or formatting. Keep it within "
+            "255 characters."
+        ),
+    )
+
+    try:
+        title_config = replace(config, timeout_ms=5000)
+        result = generate_response(
+            request,
+            config=title_config,
+            max_attempts=1,
+        )
+        title = _normalize_generated_title(result.text)
+
+        if title is None:
+            logger.warning(
+                "First-message title provider returned an invalid title; using fallback."
+            )
+            return fallback
+
+        return title
+
+    except Exception as exc:
+        _log_generation_exception(
+            "First-message title generation failed; using fallback.",
+            exc,
+        )
+        return fallback
+
+
+def _persist_first_message_completion(
+    *,
+    chat_turn_id,
+    conversation_id,
+    title,
+):
+    """Persist the best available title and complete the first-message operation."""
+    with transaction.atomic():
+        chat_turn = _lock_chat_turn(
+            chat_turn_id=chat_turn_id,
+            conversation_id=conversation_id,
+        )
+        conversation = Conversation.objects.get(pk=conversation_id)
+
+        if chat_turn.status != ChatTurn.Status.COMPLETED:
+            raise FirstMessageExecutionConsistencyError(
+                "First-message ChatTurn must be completed before operation completion."
+            )
+
+        if chat_turn.assistant_message_id is None:
+            raise FirstMessageExecutionConsistencyError(
+                "Completed first-message ChatTurn must have an assistant message."
+            )
+
+        if conversation.title_source == "auto":
+            conversation.title = title
+            conversation.save(update_fields=["title", "updated_at"])
+
+        transition_first_message_operation(
+            chat_turn,
+            status_value=FirstMessageOperation.Status.COMPLETED,
+        )
+
+    return chat_turn
+
+
+def execute_generation(
+    accepted: AcceptedGeneration | AcceptedFirstMessage,
+) -> ChatTurn:
     """
     Execute one newly accepted generation synchronously.
 
     Provider execution happens outside database transactions.
     Persistence uses short transactions with a consistent lock order.
     """
-    if not isinstance(accepted, AcceptedGeneration):
+    if not isinstance(accepted, (AcceptedGeneration, AcceptedFirstMessage)):
         raise TypeError(
-            "execute_generation requires an AcceptedGeneration."
+            "execute_generation requires an AcceptedGeneration or AcceptedFirstMessage."
         )
 
     chat_turn_id = accepted.chat_turn.pk
@@ -212,7 +357,8 @@ def execute_generation(accepted: AcceptedGeneration) -> ChatTurn:
             config=execution_input.config,
         )
 
-    except ProviderTimeoutError:
+    except ProviderTimeoutError as exc:
+        _log_generation_exception("Gemini generation timed out.", exc)
         return _persist_failure(
             chat_turn_id=chat_turn_id,
             conversation_id=conversation_id,
@@ -221,7 +367,8 @@ def execute_generation(accepted: AcceptedGeneration) -> ChatTurn:
             error_message=_PROVIDER_TIMEOUT_MESSAGE,
         )
 
-    except ProviderError:
+    except ProviderError as exc:
+        _log_generation_exception("Gemini generation failed.", exc)
         return _persist_failure(
             chat_turn_id=chat_turn_id,
             conversation_id=conversation_id,
@@ -230,7 +377,8 @@ def execute_generation(accepted: AcceptedGeneration) -> ChatTurn:
             error_message=_PROVIDER_ERROR_MESSAGE,
         )
 
-    except ImproperlyConfigured:
+    except ImproperlyConfigured as exc:
+        _log_generation_exception("Generation configuration failed.", exc)
         return _persist_failure(
             chat_turn_id=chat_turn_id,
             conversation_id=conversation_id,
@@ -239,7 +387,8 @@ def execute_generation(accepted: AcceptedGeneration) -> ChatTurn:
             error_message=_INTERNAL_ERROR_MESSAGE,
         )
 
-    except Exception:
+    except Exception as exc:
+        _log_generation_exception("Unexpected generation execution failure.", exc)
         return _persist_failure(
             chat_turn_id=chat_turn_id,
             conversation_id=conversation_id,
@@ -250,9 +399,29 @@ def execute_generation(accepted: AcceptedGeneration) -> ChatTurn:
 
     # Deliberately outside the exception handler:
     # database persistence errors must propagate, not become provider failures.
-    return _persist_success(
+    completed_turn = _persist_success(
         chat_turn_id=chat_turn_id,
         conversation_id=conversation_id,
         claim_id=claim_id,
         generation_result=generation_result,
     )
+
+    if isinstance(accepted, AcceptedFirstMessage):
+        # The assistant response is already committed. Title generation is
+        # best-effort and must never change the successful ChatTurn outcome.
+        if completed_turn.status != ChatTurn.Status.COMPLETED:
+            return completed_turn
+
+        title = _generate_first_message_title(
+            prompt=completed_turn.user_message.content,
+            assistant_response=completed_turn.assistant_message.content,
+            config=execution_input.config,
+        )
+
+        return _persist_first_message_completion(
+            chat_turn_id=chat_turn_id,
+            conversation_id=conversation_id,
+            title=title,
+        )
+
+    return completed_turn
