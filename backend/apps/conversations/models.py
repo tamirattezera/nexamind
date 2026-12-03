@@ -426,6 +426,10 @@ class FirstMessageOperation(models.Model):
                 name="fmo_user_key_valid",
             ),
             models.CheckConstraint(
+                condition=models.Q(user_key_version__gt=0),
+                name="fmo_user_key_version_positive",
+            ),
+            models.CheckConstraint(
                 condition=(
                     models.Q(
                         tombstoned_at__isnull=False,

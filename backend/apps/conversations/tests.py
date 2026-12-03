@@ -28,9 +28,11 @@ from .instructions.platform import (
     PLATFORM_INSTRUCTION_VERSION,
     PLATFORM_SYSTEM_INSTRUCTION,
 )
+from .idempotency import fingerprint_first_message_request
 from .models import (
     ChatTurn,
     Conversation,
+    FirstMessageOperation,
     GenerationSubmission,
     Message,
 )
@@ -1127,6 +1129,131 @@ class GenerationSubmissionModelTests(TestCase):
                 id=submission.id,
             ).exists()
         )
+
+
+class FirstMessageOperationModelTests(TestCase):
+    def create_operation(self, **overrides):
+        defaults = {
+            "user_key": "a" * 64,
+            "user_key_version": 1,
+            "idempotency_key": uuid.uuid4(),
+            "request_fingerprint": "b" * 64,
+            "fingerprint_version": 1,
+        }
+        defaults.update(overrides)
+        return FirstMessageOperation.objects.create(**defaults)
+
+    def test_generates_uuid_primary_key_and_nullable_references(self):
+        operation = self.create_operation()
+
+        self.assertIsInstance(operation.id, uuid.UUID)
+        self.assertIsNone(operation.conversation_id)
+        self.assertIsNone(operation.chat_turn_id)
+
+    def test_accepts_only_approved_lifecycle_values(self):
+        for operation_status in FirstMessageOperation.Status.values:
+            overrides = {"status": operation_status}
+            if operation_status == FirstMessageOperation.Status.FAILED:
+                overrides.update(
+                    failure_code="PROVIDER_ERROR",
+                    failure_http_status=502,
+                )
+
+            with self.subTest(status=operation_status):
+                operation = self.create_operation(**overrides)
+                self.assertEqual(operation.status, operation_status)
+
+    def test_rejects_expired_as_a_lifecycle_status(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.create_operation(status="EXPIRED")
+
+    def test_rejects_duplicate_user_key_and_idempotency_key(self):
+        idempotency_key = uuid.uuid4()
+        self.create_operation(idempotency_key=idempotency_key)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.create_operation(idempotency_key=idempotency_key)
+
+    def test_accepts_positive_user_key_version(self):
+        operation = self.create_operation(user_key_version=1)
+
+        self.assertEqual(operation.user_key_version, 1)
+
+    def test_database_rejects_zero_user_key_version(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.create_operation(user_key_version=0)
+
+    def test_database_rejects_negative_user_key_version(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.create_operation(user_key_version=-1)
+
+    def test_model_validation_requires_a_uuid_v4_idempotency_key(self):
+        operation = FirstMessageOperation(
+            user_key="a" * 64,
+            user_key_version=1,
+            idempotency_key=uuid.uuid1(),
+            request_fingerprint="b" * 64,
+            fingerprint_version=1,
+        )
+
+        with self.assertRaises(ValidationError):
+            operation.full_clean()
+
+    def test_rejects_tombstone_that_retains_operation_data(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.create_operation(
+                    tombstoned_at=timezone.now(),
+                    status=FirstMessageOperation.Status.COMPLETED,
+                )
+
+    def test_requires_fingerprint_until_operation_is_tombstoned(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.create_operation(
+                    request_fingerprint=None,
+                    fingerprint_version=None,
+                )
+
+    def test_allows_scrubbed_completed_tombstone(self):
+        operation = self.create_operation(
+            status=FirstMessageOperation.Status.COMPLETED,
+            request_fingerprint=None,
+            fingerprint_version=None,
+            tombstoned_at=timezone.now(),
+        )
+
+        self.assertIsNotNone(operation.tombstoned_at)
+
+    def test_allows_scrubbed_failed_tombstone(self):
+        operation = self.create_operation(
+            status=FirstMessageOperation.Status.FAILED,
+            failure_code=None,
+            failure_http_status=None,
+            request_fingerprint=None,
+            fingerprint_version=None,
+            tombstoned_at=timezone.now(),
+        )
+
+        self.assertIsNotNone(operation.tombstoned_at)
+
+    def test_persists_only_the_fingerprint_not_prompt_or_instruction_text(self):
+        prompt = "private prompt content"
+        instructions = "private custom instructions"
+        fingerprint = fingerprint_first_message_request(prompt, instructions)
+
+        operation = self.create_operation(request_fingerprint=fingerprint)
+        persisted_values = FirstMessageOperation.objects.filter(
+            pk=operation.pk,
+        ).values().get().values()
+
+        self.assertNotIn(prompt, persisted_values)
+        self.assertNotIn(instructions, persisted_values)
+        self.assertEqual(operation.request_fingerprint, fingerprint)
 
 
 class MessageCursorCodecTests(TestCase):
