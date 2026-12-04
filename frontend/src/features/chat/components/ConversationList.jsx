@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { getConversations } from "../services/conversationService";
 
-function ConversationList() {
+function ConversationList({ refreshKey = 0 }) {
   const [conversations, setConversations] = useState([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
@@ -53,7 +53,7 @@ function ConversationList() {
     return () => {
       isActive = false;
     };
-  }, [retryCount]);
+  }, [refreshKey, retryCount]);
 
   async function handleLoadMore() {
     if (!isMountedRef.current || loadingMoreRef.current) return;

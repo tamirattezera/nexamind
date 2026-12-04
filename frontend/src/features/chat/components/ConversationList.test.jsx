@@ -9,12 +9,12 @@ vi.mock("../services/conversationService", () => ({
   getConversations: vi.fn(),
 }));
 
-function renderConversationList(initialEntry = "/chat") {
+function renderConversationList(initialEntry = "/chat", refreshKey = 0) {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
-        <Route path="/chat" element={<ConversationList />} />
-        <Route path="/chat/:conversationId" element={<ConversationList />} />
+        <Route path="/chat" element={<ConversationList refreshKey={refreshKey} />} />
+        <Route path="/chat/:conversationId" element={<ConversationList refreshKey={refreshKey} />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -150,6 +150,40 @@ describe("ConversationList", () => {
     expect(
       screen.getByRole("link", { name: "Second conversation" }),
     ).not.toBeNull();
+  });
+
+  it("reloads and replaces conversations when refreshKey changes", async () => {
+    getConversations
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce({
+        ...firstPage,
+        results: [{ id: "conversation-3", title: "New conversation" }],
+      });
+
+    const { rerender } = renderConversationList();
+
+    expect(
+      await screen.findByRole("link", { name: "First conversation" }),
+    ).not.toBeNull();
+
+    rerender(
+      <MemoryRouter initialEntries={["/chat"]}>
+        <Routes>
+          <Route
+            path="/chat"
+            element={<ConversationList refreshKey={1} />}
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByRole("link", { name: "New conversation" }),
+    ).not.toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "First conversation" }),
+    ).toBeNull();
+    expect(getConversations).toHaveBeenCalledTimes(2);
   });
 
   it("marks only the current conversation as active", async () => {

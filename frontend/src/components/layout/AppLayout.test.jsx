@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useOutletContext } from "react-router-dom";
 
 vi.mock("../../features/auth/hooks/useAuth", () => ({
   default: vi.fn(),
@@ -11,14 +11,28 @@ vi.mock("../../features/chat/services/conversationService", () => ({
 }));
 
 import useAuth from "../../features/auth/hooks/useAuth";
+import { getConversations } from "../../features/chat/services/conversationService";
 import AppLayout from "./AppLayout";
+
+function ChatWorkspaceProbe() {
+  const { onConversationCreated } = useOutletContext();
+
+  return (
+    <>
+      <h1>Chat workspace</h1>
+      <button type="button" onClick={onConversationCreated}>
+        Simulate conversation created
+      </button>
+    </>
+  );
+}
 
 function renderAppLayout(initialEntry = "/chat") {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route element={<AppLayout />}>
-          <Route path="/chat" element={<h1>Chat workspace</h1>} />
+          <Route path="/chat" element={<ChatWorkspaceProbe />} />
           <Route
             path="/chat/:conversationId"
             element={<h1>Conversation workspace</h1>}
@@ -50,6 +64,22 @@ describe("AppLayout account menu", () => {
     useAuth.mockReturnValue({
       logout: vi.fn(),
       user: { id: 4, email: "test@example.com" },
+    });
+  });
+
+  it("refreshes the sidebar after a child route reports a new conversation", async () => {
+    renderAppLayout();
+
+    await waitFor(() => {
+      expect(getConversations).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Simulate conversation created" }),
+    );
+
+    await waitFor(() => {
+      expect(getConversations).toHaveBeenCalledTimes(2);
     });
   });
 

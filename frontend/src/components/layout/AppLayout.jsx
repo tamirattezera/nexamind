@@ -37,10 +37,15 @@ function AppLayout() {
   const location = useLocation();
 
   const [mobileNavOpenPath, setMobileNavOpenPath] = useState(null);
+  const [conversationRefreshKey, setConversationRefreshKey] = useState(0);
   const isMobileNavOpen = mobileNavOpenPath === location.pathname;
   const menuButtonRef = useRef(null);
   const closeButtonRef = useRef(null);
   const navigationRef = useRef(null);
+
+  function handleConversationCreated() {
+    setConversationRefreshKey((current) => current + 1);
+  }
 
   function handleLogout() {
     setMobileNavOpenPath(null);
@@ -149,7 +154,7 @@ function AppLayout() {
 
         <div className="sidebar-section">
           <p className="sidebar-label">Conversations</p>
-          <ConversationList />
+          <ConversationList refreshKey={conversationRefreshKey} />
         </div>
 
         <div className="sidebar-footer">
@@ -185,7 +190,7 @@ function AppLayout() {
           />
         </header>
 
-        <Outlet />
+        <Outlet context={{ onConversationCreated: handleConversationCreated }} />
       </main>
     </div>
   );
