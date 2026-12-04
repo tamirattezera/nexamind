@@ -311,6 +311,27 @@ Responsibilities:
 
 The chat feature should not independently implement its own HTTP client.
 
+### First-Message Creation
+
+- The welcome state uses the existing `MessageComposer` to collect the
+  initial prompt.
+- `useFirstMessageSubmission` coordinates first-message creation through
+  `conversationService.createFirstMessage`.
+- The service calls `POST /conversations/first-message/` with the prompt
+  content and an `Idempotency-Key` UUID v4.
+- A retry must reuse the original prompt and idempotency key. It must not
+  create a new operation key for the same pending operation.
+- A `202 Accepted` response keeps the submission in a processing state.
+  The user can check again using the same key without losing the draft.
+- A confirmed `200 OK` or `201 Created` response provides the persisted
+  conversation and messages. The frontend refreshes the conversation
+  sidebar and navigates to the created conversation.
+- Failed submissions preserve the prompt and operation identity for safe
+  retry. Editing the prompt starts a new operation with a new key.
+- First-message creation is distinct from submitting a message to an
+  existing conversation. Existing-conversation submission continues to
+  use `useMessageSubmission`.
+
 ### 8.3 Conversations Feature
 
 Location: `features/conversations/`
