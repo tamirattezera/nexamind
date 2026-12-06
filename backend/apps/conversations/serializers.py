@@ -1,11 +1,17 @@
 from rest_framework import serializers
 
 from .models import Conversation, Message
-from .message_config import get_conversation_message_config
+from .message_config import (
+    get_conversation_message_config,
+    validate_custom_instructions,
+)
 
 
 class ConversationSerializer(serializers.ModelSerializer):
     """Serializer for conversation resources."""
+
+    def validate_custom_instructions(self, value):
+        return validate_custom_instructions(value)
 
     def update(self, instance, validated_data):
         metadata_fields = {"is_pinned", "is_archived"}
@@ -57,6 +63,9 @@ class SendMessageSerializer(serializers.Serializer):
     """Validate user-submitted conversation messages."""
 
     content = serializers.CharField(trim_whitespace=True)
+
+    def validate_custom_instructions(self, value):
+        return validate_custom_instructions(value)
 
     def validate_content(self, value):
         config = get_conversation_message_config()

@@ -1,3 +1,4 @@
+import json
 import uuid
 from types import SimpleNamespace
 from datetime import timedelta
@@ -7,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from rest_framework import status
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -774,6 +775,64 @@ class ConversationListCreateAPITests(APITestCase):
             "Explain step by step.",
         )
 
+    @override_settings(CHAT_MAX_CUSTOM_INSTRUCTIONS_LENGTH=8)
+    def test_create_rejects_oversized_custom_instructions(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.post(
+            self.url,
+            {
+                "title": "Oversized instructions",
+                "custom_instructions": "I" * 9,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("custom_instructions", response.data)
+        self.assertFalse(
+            Conversation.objects.filter(
+                user=self.user,
+                title="Oversized instructions",
+            ).exists()
+        )
+
+    def test_malformed_json_is_rejected_without_creating_conversation(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.generic(
+            "POST",
+            self.url,
+            b'{"title":',
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(
+            Conversation.objects.filter(user=self.user).exists()
+        )
+
+    @override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=64)
+    def test_oversized_json_body_is_rejected_without_creating_conversation(self):
+        self.client.force_authenticate(user=self.user)
+        body = json.dumps({
+            "title": "Request body limit test",
+            "padding": "x" * 256,
+        }).encode("utf-8")
+
+        response = self.client.generic(
+            "POST",
+            self.url,
+            body,
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(
+            Conversation.objects.filter(
+                user=self.user,
+                title="Request body limit test",
+            ).exists()
+        )
+
     def test_user_receives_empty_list_when_no_own_conversations(self):
         Conversation.objects.create(
             user=self.other_user,
@@ -1018,6 +1077,22 @@ class ConversationDetailAPITests(APITestCase):
         )
         self.assertEqual(self.conversation.title_source, "manual")
         self.assertEqual(self.conversation.user, self.user)
+
+    @override_settings(CHAT_MAX_CUSTOM_INSTRUCTIONS_LENGTH=8)
+    def test_owner_cannot_update_with_oversized_custom_instructions(self):
+        self.client.force_authenticate(user=self.user)
+        response = self.client.patch(
+            self.url,
+            {"custom_instructions": "I" * 9},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("custom_instructions", response.data)
+        self.conversation.refresh_from_db()
+        self.assertEqual(
+            self.conversation.custom_instructions,
+            "Explain step by step.",
+        )
 
     def test_other_user_cannot_update_conversation(self):
         self.client.force_authenticate(user=self.other_user)

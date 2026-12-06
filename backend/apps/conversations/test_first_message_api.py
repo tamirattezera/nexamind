@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import timedelta
 from unittest.mock import patch
@@ -576,6 +577,48 @@ class FirstMessageAPITests(APITestCase):
         execute.assert_not_called()
         self.assertIsNotNone(operation.pk)
 
+    def test_malformed_json_is_rejected_before_orchestration(self):
+        with patch(
+            "apps.conversations.services.orchestration.prepare_and_accept_first_message",
+        ) as prepare:
+            response = self.client.generic(
+                "POST",
+                self.url,
+                b'{"content":',
+                content_type="application/json",
+                HTTP_IDEMPOTENCY_KEY=str(self.key),
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        prepare.assert_not_called()
+        self.assertFalse(
+            Conversation.objects.filter(user=self.user).exists()
+        )
+
+    @override_settings(DATA_UPLOAD_MAX_MEMORY_SIZE=64)
+    def test_oversized_json_body_is_rejected_before_orchestration(self):
+        body = json.dumps({
+            "content": self.content,
+            "padding": "x" * 256,
+        }).encode("utf-8")
+
+        with patch(
+            "apps.conversations.services.orchestration.prepare_and_accept_first_message",
+        ) as prepare:
+            response = self.client.generic(
+                "POST",
+                self.url,
+                body,
+                content_type="application/json",
+                HTTP_IDEMPOTENCY_KEY=str(self.key),
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        prepare.assert_not_called()
+        self.assertFalse(
+            Conversation.objects.filter(user=self.user).exists()
+        )
+
     def test_over_limit_content_returns_validation_error(self):
         from django.test import override_settings
 
@@ -595,6 +638,29 @@ class FirstMessageAPITests(APITestCase):
             "VALIDATION_ERROR",
         )
         self.assertIn("content", response.data["error"]["details"])
+        prepare.assert_not_called()
+
+    @override_settings(CHAT_MAX_CUSTOM_INSTRUCTIONS_LENGTH=8)
+    def test_oversized_custom_instructions_are_rejected_before_orchestration(self):
+        with patch(
+            "apps.conversations.services.orchestration.prepare_and_accept_first_message",
+        ) as prepare:
+            response = self.post_first_message(
+                data={
+                    "content": self.content,
+                    "custom_instructions": "I" * 9,
+                }
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.data["error"]["code"],
+            "VALIDATION_ERROR",
+        )
+        self.assertIn(
+            "custom_instructions",
+            response.data["error"]["details"],
+        )
         prepare.assert_not_called()
 
     def test_optional_custom_instructions_are_preserved_for_orchestration(self):
