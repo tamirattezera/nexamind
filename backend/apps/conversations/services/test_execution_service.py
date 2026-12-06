@@ -9,6 +9,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, close_old_connections, connection
 from django.test import TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from apps.ai.config import GeminiConfig
 from apps.ai.contracts import (
@@ -1290,8 +1291,16 @@ class ExecuteGenerationTests(TransactionTestCase):
             execute_generation,
         )
 
+        operation = self.create_first_message_operation()
+        delete_client = APIClient()
+        delete_client.force_authenticate(user=self.user)
+        delete_responses = []
+
         def delete_conversation_during_provider_call(*args, **kwargs):
-            Conversation.objects.filter(pk=self.conversation.pk).delete()
+            response = delete_client.delete(
+                f"/api/v1/conversations/{self.conversation.pk}/"
+            )
+            delete_responses.append(response)
             return self.generation_result
 
         with patch(
@@ -1306,6 +1315,18 @@ class ExecuteGenerationTests(TransactionTestCase):
                     execute_generation(self.accepted)
 
         generate_response.assert_called_once()
+        self.assertEqual(len(delete_responses), 1)
+        self.assertEqual(
+            delete_responses[0].status_code,
+            204,
+        )
+        operation.refresh_from_db()
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.CONVERSATION_DELETED,
+        )
+        self.assertIsNone(operation.conversation_id)
+        self.assertIsNone(operation.chat_turn_id)
         self.assertFalse(
             Conversation.objects.filter(pk=self.conversation.pk).exists()
         )
@@ -1322,8 +1343,16 @@ class ExecuteGenerationTests(TransactionTestCase):
             execute_generation,
         )
 
+        operation = self.create_first_message_operation()
+        delete_client = APIClient()
+        delete_client.force_authenticate(user=self.user)
+        delete_responses = []
+
         def delete_conversation_then_fail(*args, **kwargs):
-            Conversation.objects.filter(pk=self.conversation.pk).delete()
+            response = delete_client.delete(
+                f"/api/v1/conversations/{self.conversation.pk}/"
+            )
+            delete_responses.append(response)
             raise ProviderError("Provider failed after conversation deletion.")
 
         with patch(
@@ -1338,6 +1367,17 @@ class ExecuteGenerationTests(TransactionTestCase):
                     execute_generation(self.accepted)
 
         generate_response.assert_called_once()
+        self.assertEqual(len(delete_responses), 1)
+        self.assertEqual(delete_responses[0].status_code, 204)
+
+        operation.refresh_from_db()
+        self.assertEqual(
+            operation.status,
+            FirstMessageOperation.Status.CONVERSATION_DELETED,
+        )
+        self.assertIsNone(operation.conversation_id)
+        self.assertIsNone(operation.chat_turn_id)
+
         self.assertFalse(
             Conversation.objects.filter(pk=self.conversation.pk).exists()
         )

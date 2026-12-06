@@ -19,6 +19,7 @@ from apps.conversations.services.contracts import (
     ReplayedGeneration,
 )
 from apps.conversations.services.exceptions import (
+    ConversationArchived,
     GenerationRateLimitExceeded,
 )
 from apps.ai.config import GeminiConfig
@@ -237,6 +238,38 @@ class MessageGenerationAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         self.assertEqual(response.data["status"], "processing")
+        execute.assert_not_called()
+
+    def test_archived_conversation_returns_conflict_without_execution(self):
+        self.conversation.is_archived = True
+        self.conversation.save(update_fields=["is_archived"])
+
+        with (
+            patch(
+                "apps.conversations.services.orchestration.prepare_and_accept_generation",
+                side_effect=ConversationArchived(),
+            ) as prepare,
+            patch(
+                "apps.conversations.services.execution_service.execute_generation",
+            ) as execute,
+        ):
+            response = self.client.post(
+                self.url,
+                {"content": "A new request for an archived conversation."},
+                format="json",
+                HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(
+            response.data["error"]["code"],
+            "CONVERSATION_ARCHIVED",
+        )
+        self.assertIn(
+            "archived",
+            response.data["error"]["message"].lower(),
+        )
+        prepare.assert_called_once()
         execute.assert_not_called()
 
     def test_generation_rate_limit_returns_too_many_requests_without_execution(self):

@@ -70,6 +70,8 @@ class ConversationSerializerTests(TestCase):
                 "user",
                 "title",
                 "custom_instructions",
+                "is_pinned",
+                "is_archived",
                 "created_at",
                 "updated_at",
             },
@@ -81,6 +83,7 @@ class ConversationSerializerTests(TestCase):
         data = {
             "title": "Learning DRF",
             "custom_instructions": "Use practical examples.",
+            "is_pinned": True,
         }
 
         serializer = ConversationSerializer(data=data)
@@ -91,6 +94,7 @@ class ConversationSerializerTests(TestCase):
 
         self.assertEqual(conversation.user, self.user)
         self.assertEqual(conversation.title, "Learning DRF")
+        self.assertTrue(conversation.is_pinned)
 
     def test_client_cannot_override_conversation_owner(self):
         data = {
@@ -149,6 +153,22 @@ class ConversationModelTests(TestCase):
             email="test@example.com",
             password="StrongTestPassword123!",
         )
+
+    def test_conversation_is_unpinned_by_default(self):
+        conversation = Conversation.objects.create(
+            user=self.user,
+            title="Default pin state",
+        )
+
+        self.assertFalse(conversation.is_pinned)
+
+    def test_conversation_is_not_archived_by_default(self):
+        conversation = Conversation.objects.create(
+            user=self.user,
+            title="Default archive state",
+        )
+
+        self.assertFalse(conversation.is_archived)
 
     def test_conversation_generates_uuid_primary_key(self):
         conversation = Conversation.objects.create(
@@ -388,6 +408,114 @@ class ConversationListCreateAPITests(APITestCase):
             "My conversation",
         )
 
+    def test_search_matches_titles_case_insensitively(self):
+        matching = Conversation.objects.create(
+            user=self.user,
+            title="Learning Django REST Framework",
+        )
+        Conversation.objects.create(
+            user=self.user,
+            title="React frontend architecture",
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(
+            self.url,
+            {"search": "dJaNgO"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(
+            response.data["results"][0]["id"],
+            str(matching.id),
+        )
+
+    def test_search_does_not_return_other_users_conversations(self):
+        own_match = Conversation.objects.create(
+            user=self.user,
+            title="Private Django project",
+        )
+        Conversation.objects.create(
+            user=self.other_user,
+            title="Private Django project",
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(
+            self.url,
+            {"search": "Django"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(
+            response.data["results"][0]["id"],
+            str(own_match.id),
+        )
+
+    def test_search_excludes_archived_conversations(self):
+        Conversation.objects.create(
+            user=self.user,
+            title="Active Django project",
+        )
+        Conversation.objects.create(
+            user=self.user,
+            title="Archived Django project",
+            is_archived=True,
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(
+            self.url,
+            {"search": "Django"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(
+            response.data["results"][0]["title"],
+            "Active Django project",
+        )
+
+    def test_search_is_applied_before_pagination(self):
+        for index in range(5):
+            Conversation.objects.create(
+                user=self.user,
+                title=f"Django project {index}",
+            )
+
+        Conversation.objects.create(
+            user=self.user,
+            title="Unrelated project",
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        first_page = self.client.get(
+            self.url,
+            {"search": "Django", "page": 1, "page_size": 2},
+        )
+        second_page = self.client.get(
+            self.url,
+            {"search": "Django", "page": 2, "page_size": 2},
+        )
+
+        self.assertEqual(first_page.status_code, status.HTTP_200_OK)
+        self.assertEqual(second_page.status_code, status.HTTP_200_OK)
+        self.assertEqual(first_page.data["count"], 5)
+        self.assertEqual(len(first_page.data["results"]), 2)
+        self.assertEqual(len(second_page.data["results"]), 2)
+
+        all_titles = [
+            item["title"]
+            for item in first_page.data["results"] + second_page.data["results"]
+        ]
+        self.assertTrue(all("Django" in title for title in all_titles))
+
     def test_conversations_are_ordered_newest_first_across_pages(self):
         older = Conversation.objects.create(
             user=self.user,
@@ -440,6 +568,116 @@ class ConversationListCreateAPITests(APITestCase):
         self.assertEqual(
             [item["title"] for item in second_page.data["results"]],
             ["Older conversation"],
+        )
+
+    def test_pinned_conversations_are_ordered_first_across_pages(self):
+        now = timezone.now()
+
+        unpinned_recent = Conversation.objects.create(
+            user=self.user,
+            title="Unpinned recent",
+            is_pinned=False,
+        )
+        pinned_old = Conversation.objects.create(
+            user=self.user,
+            title="Pinned old",
+            is_pinned=True,
+        )
+        pinned_recent = Conversation.objects.create(
+            user=self.user,
+            title="Pinned recent",
+            is_pinned=True,
+        )
+        unpinned_old = Conversation.objects.create(
+            user=self.user,
+            title="Unpinned old",
+            is_pinned=False,
+        )
+
+        timestamps = {
+            unpinned_recent.pk: now,
+            pinned_old.pk: now - timedelta(days=2),
+            pinned_recent.pk: now - timedelta(days=1),
+            unpinned_old.pk: now - timedelta(days=3),
+        }
+
+        for conversation_id, updated_at in timestamps.items():
+            Conversation.objects.filter(pk=conversation_id).update(
+                updated_at=updated_at,
+            )
+
+        self.client.force_authenticate(user=self.user)
+
+        first_page = self.client.get(
+            self.url,
+            {"page": 1, "page_size": 2},
+        )
+        second_page = self.client.get(
+            self.url,
+            {"page": 2, "page_size": 2},
+        )
+
+        self.assertEqual(first_page.status_code, status.HTTP_200_OK)
+        self.assertEqual(second_page.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["title"] for item in first_page.data["results"]],
+            ["Pinned recent", "Pinned old"],
+        )
+        self.assertEqual(
+            [item["title"] for item in second_page.data["results"]],
+            ["Unpinned recent", "Unpinned old"],
+        )
+
+    def test_active_list_excludes_archived_conversations(self):
+        active = Conversation.objects.create(
+            user=self.user,
+            title="Active conversation",
+        )
+        Conversation.objects.create(
+            user=self.user,
+            title="Archived conversation",
+            is_archived=True,
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(
+            response.data["results"][0]["id"],
+            str(active.id),
+        )
+
+    def test_archived_list_is_owner_scoped_and_excludes_active_items(self):
+        own_archived = Conversation.objects.create(
+            user=self.user,
+            title="My archived conversation",
+            is_archived=True,
+        )
+        Conversation.objects.create(
+            user=self.user,
+            title="My active conversation",
+            is_archived=False,
+        )
+        Conversation.objects.create(
+            user=self.other_user,
+            title="Other user's archived conversation",
+            is_archived=True,
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(
+            "/api/v1/conversations/archived/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(
+            response.data["results"][0]["id"],
+            str(own_archived.id),
         )
 
     def test_default_page_size_is_twenty(self):
@@ -802,6 +1040,168 @@ class ConversationDetailAPITests(APITestCase):
             "My private conversation",
         )
         self.assertEqual(self.conversation.user, self.user)
+
+    def test_owner_can_pin_and_unpin_conversation(self):
+        self.client.force_authenticate(user=self.user)
+
+        pin_response = self.client.patch(
+            self.url,
+            {"is_pinned": True},
+            format="json",
+        )
+
+        self.assertEqual(pin_response.status_code, status.HTTP_200_OK)
+        self.assertTrue(pin_response.data["is_pinned"])
+
+        self.conversation.refresh_from_db()
+        self.assertTrue(self.conversation.is_pinned)
+
+        unpin_response = self.client.patch(
+            self.url,
+            {"is_pinned": False},
+            format="json",
+        )
+
+        self.assertEqual(unpin_response.status_code, status.HTTP_200_OK)
+        self.assertFalse(unpin_response.data["is_pinned"])
+
+        self.conversation.refresh_from_db()
+        self.assertFalse(self.conversation.is_pinned)
+
+    def test_pin_only_patch_preserves_updated_at(self):
+        original_timestamp = timezone.now() - timedelta(days=2)
+
+        Conversation.objects.filter(pk=self.conversation.pk).update(
+            updated_at=original_timestamp,
+        )
+        self.conversation.refresh_from_db()
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(
+            self.url,
+            {"is_pinned": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.conversation.refresh_from_db()
+        self.assertTrue(self.conversation.is_pinned)
+        self.assertEqual(self.conversation.updated_at, original_timestamp)
+
+    def test_other_user_cannot_pin_conversation(self):
+        self.client.force_authenticate(user=self.other_user)
+
+        response = self.client.patch(
+            self.url,
+            {"is_pinned": True},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.conversation.refresh_from_db()
+        self.assertFalse(self.conversation.is_pinned)
+
+    def test_owner_can_archive_and_restore_conversation(self):
+        self.client.force_authenticate(user=self.user)
+
+        archive_response = self.client.patch(
+            self.url,
+            {"is_archived": True},
+            format="json",
+        )
+
+        self.assertEqual(
+            archive_response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertTrue(archive_response.data["is_archived"])
+
+        self.conversation.refresh_from_db()
+        self.assertTrue(self.conversation.is_archived)
+
+        restore_response = self.client.patch(
+            self.url,
+            {"is_archived": False},
+            format="json",
+        )
+
+        self.assertEqual(
+            restore_response.status_code,
+            status.HTTP_200_OK,
+        )
+        self.assertFalse(restore_response.data["is_archived"])
+
+        self.conversation.refresh_from_db()
+        self.assertFalse(self.conversation.is_archived)
+
+    def test_archive_only_patch_preserves_updated_at(self):
+        original_timestamp = timezone.now() - timedelta(days=2)
+
+        Conversation.objects.filter(pk=self.conversation.pk).update(
+            updated_at=original_timestamp,
+        )
+        self.conversation.refresh_from_db()
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(
+            self.url,
+            {"is_archived": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.conversation.refresh_from_db()
+        self.assertTrue(self.conversation.is_archived)
+        self.assertEqual(self.conversation.updated_at, original_timestamp)
+
+    def test_other_user_cannot_archive_conversation(self):
+        self.client.force_authenticate(user=self.other_user)
+
+        response = self.client.patch(
+            self.url,
+            {"is_archived": True},
+            format="json",
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_404_NOT_FOUND,
+        )
+
+        self.conversation.refresh_from_db()
+        self.assertFalse(self.conversation.is_archived)
+
+    def test_archived_conversation_history_remains_readable(self):
+        Message.objects.create(
+            conversation=self.conversation,
+            role=Message.Role.USER,
+            content="Previously saved conversation message.",
+        )
+        self.conversation.is_archived = True
+        self.conversation.save(update_fields=["is_archived"])
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(
+            f"/api/v1/conversations/{self.conversation.id}/messages/"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn(
+            "Previously saved conversation message.",
+            [
+                item["content"]
+                for item in response.data["results"]
+            ],
+        )
 
     def test_owner_can_delete_conversation(self):
         self.client.force_authenticate(user=self.user)

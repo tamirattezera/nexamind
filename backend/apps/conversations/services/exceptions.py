@@ -1,3 +1,14 @@
+class ConversationArchived(Exception):
+    """Raised when a new message is submitted to an archived conversation."""
+
+    error_code = "CONVERSATION_ARCHIVED"
+
+    def __init__(self):
+        super().__init__(
+            "This conversation is archived. Restore it before sending a new message."
+        )
+
+
 class IdempotencyKeyReused(Exception):
     """Raised when an idempotency key is reused with different content."""
 

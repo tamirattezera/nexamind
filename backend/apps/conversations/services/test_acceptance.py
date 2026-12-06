@@ -24,6 +24,7 @@ from .acceptance import accept_generation
 from .contracts import AcceptedGeneration, ReplayedGeneration
 from .exceptions import (
     ChatTurnAlreadyInProgress,
+    ConversationArchived,
     GenerationRateLimitExceeded,
     IdempotencyKeyReused,
 )
@@ -282,6 +283,46 @@ class AcceptGenerationTests(TestCase):
         self.assertEqual(Message.objects.count(), 1)
         self.assertEqual(ChatTurn.objects.count(), 1)
         self.assertTrue(second_request["current_user_message"]._state.adding)
+
+    def test_archived_conversation_rejects_new_generation_without_records(self):
+        self.conversation.is_archived = True
+        self.conversation.save(update_fields=["is_archived"])
+
+        request = self.build_request("A new archived conversation request.")
+
+        with self.assertRaises(ConversationArchived):
+            self.accept(**request)
+
+        self.assertEqual(GenerationSubmission.objects.count(), 0)
+        self.assertEqual(Message.objects.count(), 0)
+        self.assertEqual(ChatTurn.objects.count(), 0)
+        self.assertTrue(request["current_user_message"]._state.adding)
+
+    def test_matching_idempotency_replay_is_allowed_after_archiving(self):
+        original_request = self.build_request(
+            "Replay an already accepted request."
+        )
+        original_result = self.accept(**original_request)
+
+        self.conversation.is_archived = True
+        self.conversation.save(update_fields=["is_archived"])
+
+        replay_request = self.build_request(
+            "Replay an already accepted request.",
+            key=original_request["idempotency_key"],
+        )
+
+        replay_result = self.accept(**replay_request)
+
+        self.assertIsInstance(replay_result, ReplayedGeneration)
+        self.assertEqual(
+            replay_result.chat_turn.pk,
+            original_result.chat_turn.pk,
+        )
+        self.assertEqual(GenerationSubmission.objects.count(), 1)
+        self.assertEqual(Message.objects.count(), 1)
+        self.assertEqual(ChatTurn.objects.count(), 1)
+        self.assertTrue(replay_request["current_user_message"]._state.adding)
 
     def test_user_cannot_accept_generation_in_another_users_conversation(self):
         other_user = User.objects.create_user(

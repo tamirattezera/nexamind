@@ -7,6 +7,18 @@ from .message_config import get_conversation_message_config
 class ConversationSerializer(serializers.ModelSerializer):
     """Serializer for conversation resources."""
 
+    def update(self, instance, validated_data):
+        metadata_fields = {"is_pinned", "is_archived"}
+
+        if validated_data and set(validated_data).issubset(metadata_fields):
+            for field, value in validated_data.items():
+                setattr(instance, field, value)
+
+            instance.save(update_fields=list(validated_data))
+            return instance
+
+        return super().update(instance, validated_data)
+
     class Meta:
         model = Conversation
         fields = [
@@ -14,6 +26,8 @@ class ConversationSerializer(serializers.ModelSerializer):
             "user",
             "title",
             "custom_instructions",
+            "is_pinned",
+            "is_archived",
             "created_at",
             "updated_at",
         ]
@@ -54,3 +68,14 @@ class SendMessageSerializer(serializers.Serializer):
             )
 
         return value
+
+
+class FirstMessageSerializer(SendMessageSerializer):
+    """Validate the initial message and optional conversation instructions."""
+
+    custom_instructions = serializers.CharField(
+        required=False,
+        allow_null=True,
+        allow_blank=True,
+        trim_whitespace=False,
+    )

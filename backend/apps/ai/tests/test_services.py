@@ -67,6 +67,49 @@ class GenerateResponseServiceTests(SimpleTestCase):
 
 
     @patch("apps.ai.services.GeminiProvider")
+    def test_forwards_explicit_max_attempts(self, provider_class):
+        provider = provider_class.return_value
+        provider.generate.return_value = self.result
+
+        result = generate_response(self.request, max_attempts=1)
+
+        provider_class.assert_called_once_with(max_attempts=1)
+        provider.generate.assert_called_once_with(self.request)
+        provider.close.assert_called_once_with()
+        self.assertEqual(result, self.result)
+
+
+    @patch("apps.ai.services.GeminiProvider")
+    def test_forwards_configuration_and_max_attempts_together(
+        self,
+        provider_class,
+    ):
+        config = GeminiConfig(
+            api_key="test-api-key",
+            model="gemini-test-model",
+            thinking_level="HIGH",
+            max_output_tokens=4096,
+            timeout_ms=30000,
+        )
+
+        provider = provider_class.return_value
+        provider.generate.return_value = self.result
+
+        result = generate_response(
+            self.request,
+            config=config,
+            max_attempts=1,
+        )
+
+        provider_class.assert_called_once_with(
+            config=config,
+            max_attempts=1,
+        )
+        provider.generate.assert_called_once_with(self.request)
+        provider.close.assert_called_once_with()
+        self.assertEqual(result, self.result)
+
+    @patch("apps.ai.services.GeminiProvider")
     def test_closes_provider_when_generation_fails(self, provider_class):
         provider = provider_class.return_value
         provider.generate.side_effect = ProviderTimeoutError(

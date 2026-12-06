@@ -1,6 +1,11 @@
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import RefreshToken
+
 from .serializers import RegistrationSerializer
 
 User = get_user_model()
@@ -432,6 +437,218 @@ class JWTAuthenticationAPITests(APITestCase):
         self.assertEqual(response.status_code, 401)
 
 
+class LogoutAPITests(APITestCase):
+    """Tests for authenticated refresh-token revocation."""
+
+    logout_url = "/api/v1/auth/logout/"
+    login_url = "/api/v1/auth/login/"
+    refresh_url = "/api/v1/auth/token/refresh/"
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email="logout@example.com",
+            password="StrongPassword123!",
+        )
+        self.other_user = User.objects.create_user(
+            email="other-logout@example.com",
+            password="StrongPassword123!",
+        )
+
+    def login(self, user):
+        response = self.client.post(
+            self.login_url,
+            {
+                "email": user.email,
+                "password": "StrongPassword123!",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.data
+
+    def logout(self, access_token, refresh_token):
+        return self.client.post(
+            self.logout_url,
+            {"refresh": refresh_token},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {access_token}",
+        )
+
+    def test_login_access_token_authenticates_a_protected_endpoint(self):
+        tokens = self.login(self.user)
+
+        response = self.client.get(
+            "/api/v1/auth/me/",
+            HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], self.user.pk)
+
+    def test_logout_blacklists_owned_refresh_token(self):
+        tokens = self.login(self.user)
+
+        response = self.logout(tokens["access"], tokens["refresh"])
+
+        self.assertEqual(response.status_code, 204)
+        self.assertIsNone(response.data)
+
+        profile_response = self.client.get(
+            "/api/v1/auth/me/",
+            HTTP_AUTHORIZATION=f"Bearer {tokens['access']}",
+        )
+        self.assertEqual(profile_response.status_code, 200)
+
+        refresh_response = self.client.post(
+            self.refresh_url,
+            {"refresh": tokens["refresh"]},
+            format="json",
+        )
+        self.assertEqual(refresh_response.status_code, 401)
+
+    def test_foreign_refresh_token_is_not_revoked(self):
+        owner_tokens = self.login(self.user)
+        other_tokens = self.login(self.other_user)
+
+        response = self.logout(
+            other_tokens["access"],
+            owner_tokens["refresh"],
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data,
+            {"refresh": ["Invalid refresh token."]},
+        )
+
+        owner_refresh_response = self.client.post(
+            self.refresh_url,
+            {"refresh": owner_tokens["refresh"]},
+            format="json",
+        )
+        self.assertEqual(owner_refresh_response.status_code, 200)
+
+    def test_blacklisted_foreign_refresh_token_is_not_idempotent_for_another_user(
+        self,
+    ):
+        owner_tokens = self.login(self.user)
+        requester_tokens = self.login(self.other_user)
+
+        owner_logout = self.logout(
+            owner_tokens["access"],
+            owner_tokens["refresh"],
+        )
+        foreign_logout = self.logout(
+            requester_tokens["access"],
+            owner_tokens["refresh"],
+        )
+
+        self.assertEqual(owner_logout.status_code, 204)
+        self.assertEqual(foreign_logout.status_code, 400)
+        self.assertEqual(
+            foreign_logout.data,
+            {"refresh": ["Invalid refresh token."]},
+        )
+
+    def test_repeated_logout_of_owned_blacklisted_token_is_idempotent(self):
+        tokens = self.login(self.user)
+
+        first_response = self.logout(tokens["access"], tokens["refresh"])
+        second_response = self.logout(tokens["access"], tokens["refresh"])
+
+        self.assertEqual(first_response.status_code, 204)
+        self.assertEqual(second_response.status_code, 204)
+        self.assertIsNone(second_response.data)
+
+    def test_malformed_refresh_token_is_rejected_with_generic_error(self):
+        tokens = self.login(self.user)
+
+        response = self.logout(tokens["access"], "not-a-jwt")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data,
+            {"refresh": ["Invalid refresh token."]},
+        )
+
+    def test_refresh_token_with_invalid_signature_is_rejected(self):
+        tokens = self.login(self.user)
+        token_parts = tokens["refresh"].split(".")
+        signature = token_parts[2]
+        token_parts[2] = ("A" if signature[0] != "A" else "B") + signature[1:]
+
+        response = self.logout(tokens["access"], ".".join(token_parts))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data,
+            {"refresh": ["Invalid refresh token."]},
+        )
+
+    def test_access_token_cannot_be_used_as_refresh_token(self):
+        tokens = self.login(self.user)
+
+        response = self.logout(tokens["access"], tokens["access"])
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data,
+            {"refresh": ["Invalid refresh token."]},
+        )
+
+    def test_expired_refresh_token_is_rejected(self):
+        tokens = self.login(self.user)
+        expired_refresh = RefreshToken.for_user(self.user)
+        expired_refresh.set_exp(
+            from_time=timezone.now(),
+            lifetime=timedelta(seconds=-1),
+        )
+
+        response = self.logout(tokens["access"], str(expired_refresh))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data,
+            {"refresh": ["Invalid refresh token."]},
+        )
+
+    def test_missing_or_invalid_access_authentication_returns_401(self):
+        tokens = self.login(self.user)
+
+        missing_auth_response = self.client.post(
+            self.logout_url,
+            {"refresh": tokens["refresh"]},
+            format="json",
+        )
+        invalid_auth_response = self.client.post(
+            self.logout_url,
+            {"refresh": tokens["refresh"]},
+            format="json",
+            HTTP_AUTHORIZATION="Bearer invalid-access-token",
+        )
+
+        self.assertEqual(missing_auth_response.status_code, 401)
+        self.assertEqual(invalid_auth_response.status_code, 401)
+
+    def test_foreign_and_malformed_tokens_do_not_disclose_ownership(self):
+        requester_tokens = self.login(self.other_user)
+        owner_tokens = self.login(self.user)
+
+        foreign_response = self.logout(
+            requester_tokens["access"],
+            owner_tokens["refresh"],
+        )
+        malformed_response = self.logout(
+            requester_tokens["access"],
+            "malformed-token",
+        )
+
+        self.assertEqual(foreign_response.status_code, 400)
+        self.assertEqual(malformed_response.status_code, 400)
+        self.assertEqual(foreign_response.data, malformed_response.data)
+        self.assertNotIn(self.user.email, str(foreign_response.data))
+
+
 class CurrentUserAPITests(APITestCase):
     """Tests for the authenticated current-user endpoint."""
 
@@ -477,3 +694,71 @@ class CurrentUserAPITests(APITestCase):
         self.assertNotIn("password", response.data)
         self.assertNotIn("is_staff", response.data)
         self.assertNotIn("is_superuser", response.data)
+
+
+    def test_authenticated_user_can_update_own_names(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(
+            "/api/v1/auth/me/",
+            {
+                "first_name": "  Updated  ",
+                "last_name": "  Profile  ",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["first_name"], "Updated")
+        self.assertEqual(response.data["last_name"], "Profile")
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "Updated")
+        self.assertEqual(self.user.last_name, "Profile")
+
+    def test_authenticated_user_can_set_names_to_blank(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(
+            "/api/v1/auth/me/",
+            {
+                "first_name": "",
+                "last_name": "   ",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["first_name"], "")
+        self.assertEqual(response.data["last_name"], "")
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "")
+        self.assertEqual(self.user.last_name, "")
+
+    def test_patch_cannot_change_email(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(
+            "/api/v1/auth/me/",
+            {
+                "first_name": "Updated",
+                "email": "attacker@example.com",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["email"], "profile@example.com")
+
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "profile@example.com")
+
+    def test_unauthenticated_user_cannot_update_profile(self):
+        response = self.client.patch(
+            "/api/v1/auth/me/",
+            {"first_name": "Updated"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)

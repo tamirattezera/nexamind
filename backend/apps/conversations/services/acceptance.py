@@ -32,6 +32,7 @@ from apps.conversations.services.contracts import (
 )
 from apps.conversations.services.exceptions import (
     ChatTurnAlreadyInProgress,
+    ConversationArchived,
     GenerationRateLimitExceeded,
     IdempotencyKeyReused,
 )
@@ -152,6 +153,11 @@ def accept_generation(
             raise IdempotencyKeyReused()
 
         return ReplayedGeneration(chat_turn=existing_turn)
+
+    # Existing idempotent requests remain replayable, but archived
+    # conversations cannot accept a genuinely new generation.
+    if conversation.is_archived:
+        raise ConversationArchived()
 
     # A different request cannot start while another turn is active.
     active_turn_exists = ChatTurn.objects.filter(
