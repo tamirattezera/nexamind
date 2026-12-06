@@ -52,6 +52,51 @@ describe("MessageItem", () => {
     ).toBeTruthy();
   });
 
+  it("renders HTML-looking content as literal text", () => {
+    const content = '<script>alert("xss")</script>';
+
+    const { container } = render(
+      <ol>
+        <MessageItem
+          message={{ id: "5", role: "assistant", content }}
+        />
+      </ol>,
+    );
+
+    expect(screen.getByText(content)).toBeTruthy();
+    expect(container.querySelector("script")).toBeNull();
+  });
+
+  it("does not create elements from image event-handler payloads", () => {
+    const content = '<img src=x onerror=alert("xss")>';
+
+    const { container } = render(
+      <ol>
+        <MessageItem
+          message={{ id: "6", role: "assistant", content }}
+        />
+      </ol>,
+    );
+
+    expect(screen.getByText(content)).toBeTruthy();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("keeps javascript URLs as ordinary message text", () => {
+    const content = 'javascript:alert("xss")';
+
+    const { container } = render(
+      <ol>
+        <MessageItem
+          message={{ id: "7", role: "assistant", content }}
+        />
+      </ol>,
+    );
+
+    expect(screen.getByText(content)).toBeTruthy();
+    expect(container.querySelector("a")).toBeNull();
+  });
+
   it("provides a fallback label for an unknown role", () => {
     render(
       <ol>
