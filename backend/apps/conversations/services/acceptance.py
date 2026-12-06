@@ -36,8 +36,8 @@ from apps.conversations.services.exceptions import (
     GenerationRateLimitExceeded,
     IdempotencyKeyReused,
 )
-from apps.conversations.services.generation_config import (
-    get_generation_rate_limit_config,
+from apps.conversations.services.generation_rate_limit import (
+    enforce_generation_rate_limit,
 )
 from apps.ai.config import GeminiConfig
 from apps.conversations.context.instructions import normalize_custom_instruction
@@ -190,16 +190,7 @@ def accept_generation(
     User = get_user_model()
     locked_user = User.objects.select_for_update().get(pk=user.pk)
 
-    config = get_generation_rate_limit_config()
-    window_start = timezone.now() - timedelta(seconds=config.window_seconds)
-
-    recent_submission_count = GenerationSubmission.objects.filter(
-        user=locked_user,
-        created_at__gte=window_start,
-    ).count()
-
-    if recent_submission_count >= config.limit:
-        raise GenerationRateLimitExceeded()
+    enforce_generation_rate_limit(locked_user)
 
     generation_metadata = {
         "schema_version": 1,
@@ -318,17 +309,7 @@ def accept_first_message(
             User = get_user_model()
             locked_user = User.objects.select_for_update().get(pk=user.pk)
 
-            config = get_generation_rate_limit_config()
-            window_start = timezone.now() - timedelta(
-                seconds=config.window_seconds,
-            )
-            recent_submission_count = GenerationSubmission.objects.filter(
-                user=locked_user,
-                created_at__gte=window_start,
-            ).count()
-
-            if recent_submission_count >= config.limit:
-                raise GenerationRateLimitExceeded()
+            enforce_generation_rate_limit(locked_user)
 
             generation_submission = GenerationSubmission.objects.create(
                 user=locked_user,

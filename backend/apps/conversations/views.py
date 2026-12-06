@@ -385,11 +385,13 @@ class FirstMessageView(GenericAPIView):
                 http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         except GenerationRateLimitExceeded as exc:
-            return self.error_response(
+            response = self.error_response(
                 code=exc.error_code,
                 message=str(exc),
                 http_status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
+            response["Retry-After"] = str(exc.retry_after_seconds)
+            return response
         except ImproperlyConfigured:
             return self.error_response(
                 code="INTERNAL_SERVER_ERROR",
@@ -655,11 +657,13 @@ class MessageListView(ListAPIView):
                 http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         except GenerationRateLimitExceeded as exc:
-            return self.error_response(
+            response = self.error_response(
                 code=exc.error_code,
                 message=str(exc),
                 http_status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
+            response["Retry-After"] = str(exc.retry_after_seconds)
+            return response
         except ImproperlyConfigured:
             return self.error_response(
                 code="INTERNAL_SERVER_ERROR",

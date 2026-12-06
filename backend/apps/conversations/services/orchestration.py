@@ -28,6 +28,9 @@ from apps.conversations.services.exceptions import (
     FirstMessageOperationConsistencyError,
     GenerationRateLimitExceeded,
 )
+from apps.conversations.services.generation_rate_limit import (
+    enforce_generation_rate_limit,
+)
 from apps.conversations.services.first_message_decision import (
     decide_first_message_operation,
 )
@@ -58,6 +61,10 @@ def prepare_and_accept_generation(
 
     if replay is not None:
         return replay
+
+    # Avoid provider token-count calls for users already over quota.
+    # The locked acceptance check remains authoritative under concurrency.
+    enforce_generation_rate_limit(user)
 
     # Capture one configuration for context preparation and generation.
     generation_config = get_gemini_config()
@@ -145,6 +152,11 @@ def prepare_and_accept_first_message(
     existing = existing_decision_or_none()
     if existing is not None:
         return existing
+
+    # Existing idempotent operations were resolved above. This preflight
+    # avoids provider token-count calls for users already over quota.
+    # Acceptance repeats the check under the user row lock.
+    enforce_generation_rate_limit(user)
 
     generation_config = get_gemini_config()
     normalized_custom_instructions = normalize_custom_instruction(

@@ -36,7 +36,11 @@ class GenerationRateLimitExceeded(Exception):
 
     error_code = "RATE_LIMIT_EXCEEDED"
 
-    def __init__(self):
+    def __init__(self, *, retry_after_seconds=1):
+        if type(retry_after_seconds) is not int or retry_after_seconds < 1:
+            raise ValueError("retry_after_seconds must be a positive integer.")
+
+        self.retry_after_seconds = retry_after_seconds
         super().__init__(
             "The generation submission rate limit has been exceeded."
         )

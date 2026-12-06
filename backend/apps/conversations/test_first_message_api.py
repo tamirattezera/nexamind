@@ -731,7 +731,7 @@ class FirstMessageAPITests(APITestCase):
                 "CHAT_CONTEXT_UNAVAILABLE",
             ),
             (
-                GenerationRateLimitExceeded(),
+                GenerationRateLimitExceeded(retry_after_seconds=37),
                 status.HTTP_429_TOO_MANY_REQUESTS,
                 "RATE_LIMIT_EXCEEDED",
             ),
@@ -762,4 +762,8 @@ class FirstMessageAPITests(APITestCase):
                     response.data["error"]["code"],
                     expected_code,
                 )
+                if expected_status == status.HTTP_429_TOO_MANY_REQUESTS:
+                    self.assertEqual(response["Retry-After"], "37")
+                else:
+                    self.assertNotIn("Retry-After", response)
                 prepare.assert_called_once()

@@ -276,7 +276,9 @@ class MessageGenerationAPITests(APITestCase):
         with (
             patch(
                 "apps.conversations.services.orchestration.prepare_and_accept_generation",
-                side_effect=GenerationRateLimitExceeded(),
+                side_effect=GenerationRateLimitExceeded(
+                    retry_after_seconds=43,
+                ),
             ),
             patch(
                 "apps.conversations.services.execution_service.execute_generation",
@@ -301,6 +303,7 @@ class MessageGenerationAPITests(APITestCase):
             response.data["error"]["message"],
             "The generation submission rate limit has been exceeded.",
         )
+        self.assertEqual(response["Retry-After"], "43")
         execute.assert_not_called()
 
     def test_missing_idempotency_key_returns_bad_request(self):
