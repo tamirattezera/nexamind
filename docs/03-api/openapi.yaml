@@ -4,8 +4,8 @@ info:
   title: NexaMind API
   version: 1.0.0
   description: |
-    Initial REST API specification for NexaMind AI Chat.
-    NexaMind provides authenticated users with conversation management
+    Versioned REST API for NexaMind AI Chat. Endpoint contracts describe
+    the implemented backend behavior, including conversation management
     and AI-powered messaging through a backend-managed Gemini integration.
 
 servers:
@@ -99,6 +99,41 @@ paths:
                 $ref: "#/components/schemas/DRFDetailError"
         "503":
           description: Login protection cache is unavailable. Authentication fails closed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DRFDetailError"
+
+  /auth/logout/:
+    post:
+      tags:
+        - Authentication
+      summary: Logout and revoke refresh token
+      description: >
+        Revoke the authenticated user's supplied refresh token by blacklisting
+        it. This does not immediately revoke an already-issued access token.
+        Repeating logout with the user's already-blacklisted refresh token
+        remains successful.
+      operationId: logoutUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        "204":
+          description: Refresh token revoked successfully. No response body.
+        "400":
+          description: >
+            Refresh token is missing, invalid, expired, or does not belong
+            to the authenticated user. Field-keyed validation errors are returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DRFFieldValidationError"
+        "401":
+          description: Missing or invalid access token.
           content:
             application/json:
               schema:
@@ -234,6 +269,91 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
+  /conversations/first-message/:
+    post:
+      tags:
+        - Conversations
+      summary: Create a conversation and generate its first response
+      description: |
+        Atomically accept a user's first message and create its conversation.
+        A UUID v4 Idempotency-Key is required. Replays with the same key and
+        identical request content return the persisted result or processing
+        state without creating another conversation.
+
+        A key reused with different request content returns 409.
+        Deleted or expired operations return 410. Failed operations replay
+        their persisted failure status.
+      operationId: createConversationWithFirstMessage
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FirstMessageRequest"
+      responses:
+        "201":
+          description: New conversation and first response completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirstMessageResponse"
+        "200":
+          description: Idempotent replay of a completed first message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirstMessageResponse"
+        "202":
+          description: Matching first-message operation is still processing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FirstMessageProcessingResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: Idempotency key reused with different request content, or conversation context changed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: First-message operation was deleted or has expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Application generation rate limit reached
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          description: Persisted AI provider failure
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: Required conversation context is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "504":
+          description: Persisted provider or processing timeout
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /conversations/{conversation_id}/:
     parameters:
       - $ref: "#/components/parameters/ConversationId"
@@ -284,6 +404,22 @@ paths:
       tags:
         - Conversations
       summary: Delete conversation
+      description: |
+        Delete the authenticated user's conversation transactionally.
+        Associated first-message operations are transitioned to
+        CONVERSATION_DELETED and their failure metadata is cleared.
+        Their idempotency identity, request fingerprint, fingerprint
+        version, and expiry are preserved.
+
+        A matching retry of a deleted first-message operation returns
+        410 with error code FIRST_MESSAGE_OPERATION_DELETED. Reusing
+        the idempotency key with different request content returns
+        409 with error code IDEMPOTENCY_KEY_REUSED. Late provider
+        results must not recreate deleted conversation data.
+
+        Related conversation records are removed according to the
+        database relationship deletion behavior. Backup-retention
+        policy is outside the scope of this endpoint.
       operationId: deleteConversation
       responses:
         "204":
@@ -303,15 +439,23 @@ paths:
       summary: List conversation messages
       operationId: listMessages
       parameters:
-        - $ref: "#/components/parameters/Page"
-        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/MessageCursor"
+        - $ref: "#/components/parameters/MessagePageSize"
       responses:
         "200":
-          description: Paginated chronological message history
+          description: >
+            Cursor-paginated chronological message history. The next field
+            contains an opaque signed cursor for retrieving older messages.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MessageList"
+                $ref: "#/components/schemas/MessageHistoryPage"
+        "400":
+          description: Invalid or expired cursor, or invalid page size.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DRFFieldValidationError"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -453,6 +597,27 @@ components:
         minimum: 1
         maximum: 100
         default: 20
+
+    MessageCursor:
+      name: cursor
+      in: query
+      required: false
+      description: >
+        Opaque signed cursor returned in the previous response's next field.
+        The cursor is conversation-bound and expires after 24 hours.
+      schema:
+        type: string
+
+    MessagePageSize:
+      name: page_size
+      in: query
+      required: false
+      description: Number of messages per page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
 
     IdempotencyKey:
       name: Idempotency-Key
@@ -604,6 +769,7 @@ components:
       type: object
       required:
         - id
+        - user
         - title
         - custom_instructions
         - created_at
@@ -612,6 +778,10 @@ components:
         id:
           type: string
           format: uuid
+        user:
+          type: string
+          format: uuid
+          description: UUID of the conversation owner.
         title:
           type: string
         custom_instructions:
@@ -645,8 +815,9 @@ components:
           type: string
           format: date-time
 
-    Message:
+    MessageHistoryItem:
       type: object
+      description: Exact message representation returned by the history endpoint.
       required:
         - id
         - role
@@ -659,18 +830,38 @@ components:
         role:
           type: string
           enum:
+            - system
             - user
             - assistant
         content:
           type: string
+        created_at:
+          type: string
+          format: date-time
+
+    GeneratedAssistantMessage:
+      type: object
+      description: Assistant message returned after successful generation.
+      required:
+        - id
+        - role
+        - content
+        - model
+        - usage
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          const: assistant
+        content:
+          type: string
         model:
-          type:
-            - string
-            - "null"
+          type: string
         usage:
-          oneOf:
-            - $ref: "#/components/schemas/Usage"
-            - type: "null"
+          $ref: "#/components/schemas/Usage"
         created_at:
           type: string
           format: date-time
@@ -691,6 +882,59 @@ components:
             - integer
             - "null"
 
+    FirstMessageRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - content
+      properties:
+        content:
+          type: string
+          minLength: 1
+          description: User message content. Whitespace-only values are rejected by backend validation.
+        custom_instructions:
+          type:
+            - string
+            - "null"
+          description: Optional conversation instructions. Blank and whitespace-only strings are accepted and preserved.
+
+    FirstMessageResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - conversation
+        - user_message
+        - assistant_message
+      properties:
+        conversation:
+          $ref: "#/components/schemas/Conversation"
+        user_message:
+          $ref: "#/components/schemas/MessageHistoryItem"
+        assistant_message:
+          $ref: "#/components/schemas/GeneratedAssistantMessage"
+
+    FirstMessageProcessingResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - operation_id
+        - conversation_id
+        - message
+      properties:
+        status:
+          type: string
+          const: processing
+        operation_id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        message:
+          type: string
+          const: This request is still being processed. Retry using the same Idempotency-Key and request content.
+
     SendMessageRequest:
       type: object
       additionalProperties: false
@@ -709,9 +953,9 @@ components:
         - assistant_message
       properties:
         user_message:
-          $ref: "#/components/schemas/Message"
+          $ref: "#/components/schemas/MessageHistoryItem"
         assistant_message:
-          $ref: "#/components/schemas/Message"
+          $ref: "#/components/schemas/GeneratedAssistantMessage"
 
     ProcessingResponse:
       type: object
@@ -750,32 +994,42 @@ components:
           items:
             $ref: "#/components/schemas/ConversationSummary"
 
-    MessageList:
+    MessageHistoryPage:
       type: object
+      description: >
+        One chronological page of conversation history. next is an opaque
+        signed cursor, not a URL. A null cursor means there are no older pages.
       required:
-        - count
         - results
+        - next
+        - has_more
       properties:
-        count:
-          type: integer
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/MessageHistoryItem"
         next:
           type:
             - string
             - "null"
-          format: uri
-        previous:
-          type:
-            - string
-            - "null"
-          format: uri
-        results:
-          type: array
-          items:
-            $ref: "#/components/schemas/Message"
+          description: Signed cursor for retrieving the next older page.
+        has_more:
+          type: boolean
+          description: Whether older messages remain available.
 
     LoginValidationError:
       type: object
       description: Field names map to arrays of validation messages.
+      additionalProperties:
+        type: array
+        items:
+          type: string
+
+    DRFFieldValidationError:
+      type: object
+      description: >
+        Standard Django REST Framework field-keyed validation response.
+        Each field maps to an array of validation messages.
       additionalProperties:
         type: array
         items:

@@ -298,18 +298,29 @@ The authentication feature does not decide backend permissions.
 
 Location: `features/chat/`
 
-Responsibilities:
+The chat feature owns the conversation workspace's message presentation,
+history retrieval, and message-submission interactions.
 
-- Chat workspace.
-- Message list.
-- Individual message presentation.
-- Message input.
-- Message submission.
-- Assistant response display.
-- Loading and generation states.
-- Message-related error handling.
+Implemented responsibilities:
 
-The chat feature should not independently implement its own HTTP client.
+- `ChatPage` selects the welcome state or the active conversation workspace.
+- `MessageHistory` renders chronological messages and older-history controls.
+- `MessageItem` presents individual user and assistant messages.
+- `MessageComposer` manages the editable draft and submission feedback.
+- `useMessageHistory` coordinates initial retrieval, cursor pagination,
+  deduplication, request cancellation, and stale-response protection.
+- `useMessageSubmission` coordinates submission state, idempotency keys,
+  safe retries, and stale-response protection.
+- `conversationService` provides message-history and message-submission
+  API operations.
+
+The history hook owns history-loading state, including the next cursor,
+whether older messages are available, and pagination errors. Existing
+messages remain available when an older-page request fails.
+
+The submission hook retains the original content and idempotency key while
+a submission is pending or requires retry. A confirmed successful response
+is integrated into history without duplicating messages.
 
 ### First-Message Creation
 
@@ -331,6 +342,15 @@ The chat feature should not independently implement its own HTTP client.
 - First-message creation is distinct from submitting a message to an
   existing conversation. Existing-conversation submission continues to
   use `useMessageSubmission`.
+
+Submission state and unsent draft content are held in frontend memory.
+They are not persisted across a page reload in this implementation.
+
+The frontend does not treat cancellation of a client request as cancellation
+of backend generation. Submission responses from a conversation that is no
+longer active must not update the newly selected conversation.
+
+The chat feature must not independently implement its own HTTP client.
 
 ### 8.3 Conversations Feature
 
@@ -668,28 +688,58 @@ NexaMind communicates with a backend and an external AI provider. Therefore, fro
 
 ### 13.1 Loading State
 
-When a request is pending:
+When initial message history is loading, the workspace presents a loading
+state. The composer is not made available until initial history loading has
+completed successfully.
 
-- Provide visible progress feedback.
-- Prevent accidental duplicate submissions where appropriate.
-- Keep the user informed that the operation is processing.
+When older messages are being retrieved:
+
+- The older-history control communicates its loading state.
+- Concurrent older-page requests are prevented.
+- The message region exposes its busy state.
+- A polite status announcement communicates that older messages are loading.
+
+During message submission, the composer communicates whether the request is
+being submitted or is still processing. Duplicate submissions are prevented
+while a submission is active.
 
 ### 13.2 Success State
 
-When a request succeeds:
+A completed message submission returns the persisted user and assistant
+messages. The frontend appends these messages to the active history while
+deduplicating by message ID.
 
-- Update the relevant UI.
-- Display the returned information.
-- Keep the interface consistent with server-owned data.
+The composer clears its draft only after a confirmed successful HTTP `200`
+or `201` response. A `202 Accepted` processing response does not clear the
+draft or append an assistant response.
 
-### 13.3 Error State
+The frontend remains consistent with server-owned message data.
+
+### 13.3 Error and Recovery State
 
 When a request fails:
 
-- Display an understandable message.
-- Preserve user input where appropriate.
-- Avoid falsely displaying a successful result.
-- Provide a recovery path when possible.
+- Display understandable feedback without exposing internal exceptions.
+- Preserve the existing message history.
+- Preserve the message draft when submission has not been confirmed.
+- Provide a retry path where the operation can safely be retried.
+- Avoid displaying an unconfirmed response as successful.
+
+A submission retry reuses the original message content and idempotency key.
+The frontend does not create a new logical submission merely because the
+original response was delayed or uncertain.
+
+For a `202 Accepted` response, the interface provides a way to check the
+same pending submission again. A failed submission can be retried or its
+draft can be unlocked for editing.
+
+The frontend does not abort message-submission requests when the user
+switches conversations. Instead, stale responses are prevented from
+updating the currently active conversation.
+
+Pending submission content is held in component memory. A page reload can
+therefore lose the browser's pending retry state; the frontend does not
+claim to provide persistent recovery across reloads.
 
 ### 13.4 Empty State
 
@@ -698,6 +748,10 @@ When no conversations or messages exist:
 - Display a meaningful empty state.
 - Explain the next useful action.
 - Avoid presenting an empty interface as a failure.
+
+An empty older-history page may still advance the pagination cursor.
+The frontend must use the returned cursor and continuation state rather
+than assuming that an empty page always means history is exhausted.
 
 ## 14. Chat Workspace Layout
 
@@ -718,21 +772,44 @@ Responsibilities:
 Responsibilities:
 
 - Display the selected conversation.
-- Render user and assistant messages.
-- Show appropriate loading and error states.
-- Maintain readable message spacing and scrolling behavior.
+- Render user and assistant messages in chronological order.
+- Retrieve older messages through cursor-based pagination.
+- Display initial-loading, older-loading, empty, and pagination-error states.
+- Preserve existing messages when pagination fails.
+- Deduplicate messages when pages overlap or newly submitted messages are
+  appended.
+- Preserve the visible scroll position when older messages are prepended.
+- Avoid applying a scroll adjustment when the message change was caused by
+  a concurrent append rather than an older-page prepend.
+
+Initial history retrieval and older-page retrieval are separate operations.
+Older-page failures can be retried without discarding the currently
+displayed messages.
+
+Changing conversations must not expose stale messages or apply an old
+conversation's asynchronous response to the new conversation.
 
 ### 14.3 Message Input Area
 
 Responsibilities:
 
-- Accept user messages.
-- Validate basic input.
-- Submit messages.
-- Display submission state.
-- Prevent unintended repeated submissions.
+- Accept multiline user messages.
+- Support Enter to submit and Shift+Enter to insert a newline.
+- Avoid submitting while an input method editor (IME) is composing text.
+- Grow the textarea with its content up to a maximum height, then use
+  internal vertical scrolling.
+- Display submission, processing, success, and failure feedback.
+- Preserve the draft when a submission is not confirmed successful.
+- Retry a pending submission with its original content and idempotency key.
+- Clear the draft only after confirmed HTTP `200` or `201` success.
+- Prevent unintended duplicate submissions.
 
-The layout must adapt to smaller screens, where the sidebar may use a collapsible navigation pattern.
+The composer uses component memory for its draft and pending submission
+state. It does not persist these values across page reloads in this
+implementation.
+
+The layout must adapt to smaller screens, where the sidebar may use a
+collapsible navigation pattern.
 
 ## 15. Accessibility and Responsive Design
 
@@ -748,6 +825,18 @@ Requirements include:
 - Sufficient text and interface contrast.
 - Accessible validation and error feedback.
 - Responsive layouts without critical horizontal overflow.
+
+Implemented chat interaction feedback includes:
+
+- Busy-state exposure for initial history loading, older-page loading, and
+  message submission.
+- A polite status announcement when older messages are loading.
+- An accessible error announcement for older-page failures.
+- Focus movement to the retry control when a submission enters its error
+  state.
+- No unnecessary focus movement when submission succeeds.
+- Keyboard submission behavior that preserves Shift+Enter newlines and
+  avoids submitting during IME composition.
 
 The design should be tested at representative desktop, tablet, and mobile viewport sizes.
 
@@ -773,11 +862,15 @@ Verify isolated behavior such as:
 Verify:
 
 - Login and registration form behavior.
-- Message rendering.
-- Message input validation.
-- Loading indicators.
-- Error states.
-- Conversation selection interactions.
+- Message rendering and chronological ordering.
+- Message input validation and multiline keyboard behavior.
+- Textarea auto-growth and internal scrolling.
+- Loading indicators and accessible busy states.
+- Submission success, processing, failure, and retry feedback.
+- Draft retention and clearing only after confirmed success.
+- Retry focus behavior and accessible error announcements.
+- Older-message loading, pagination errors, and retry controls.
+- Scroll preservation after older messages are prepended.
 
 ### 16.3 Integration Tests
 
@@ -787,8 +880,13 @@ Examples:
 
 - Authentication flow.
 - Conversation list retrieval.
-- Message submission.
-- Conversation switching.
+- Initial message-history retrieval and cursor pagination.
+- Older-page failure and retry.
+- Empty-page cursor progression.
+- Message submission and successful response integration.
+- Processing responses and idempotent retry.
+- Conversation switching and stale-response protection.
+- Deduplication when newly submitted messages overlap with history.
 - Custom instruction updates.
 
 ### 16.4 End-to-End Tests

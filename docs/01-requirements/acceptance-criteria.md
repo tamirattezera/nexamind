@@ -184,7 +184,13 @@ Given a user owns a conversation,
 
 When they confirm its deletion,
 
-Then the conversation is removed according to the defined data-deletion policy and is no longer available through normal conversation retrieval.
+Then the conversation and its cascading related records are removed and are no longer available through normal conversation retrieval.
+
+And any associated first-message operations are transitioned to `CONVERSATION_DELETED`, with failure metadata cleared and their idempotency identity, request fingerprint, fingerprint version, and expiry preserved.
+
+And a matching retry of a deleted operation returns `410 Gone` with `FIRST_MESSAGE_OPERATION_DELETED`, while reuse of its idempotency key with different request content returns `409 Conflict` with `IDEMPOTENCY_KEY_REUSED`.
+
+And late provider results cannot recreate the deleted conversation or its related records.
 
 ### AC-CHAT-007 — Conversation ownership
 
@@ -441,6 +447,88 @@ When its messages are loaded,
 
 Then the previous conversation's content is not incorrectly displayed as part of the newly selected conversation.
 
+### AC-UI-010 — Cursor-based message history
+
+Given an accessible conversation contains more messages than the initial
+history page,
+
+When the frontend retrieves and displays its history,
+
+Then it displays messages in chronological order, provides a control to
+retrieve older messages when another page is available, and uses the
+server-provided cursor and continuation state.
+
+The frontend must deduplicate overlapping messages by message ID and must
+not treat client-side cached messages as the authoritative record.
+
+### AC-UI-011 — Pagination failure and recovery
+
+Given the frontend is retrieving an older message page,
+
+When the request fails,
+
+Then the existing messages remain visible, the pagination error is
+communicated accessibly, and the user can retry the request.
+
+A retry uses the same cursor unless the server has returned a newer cursor.
+An empty page may advance the cursor when the server indicates that another
+page is available.
+
+### AC-UI-012 — Message composer behavior
+
+Given the user is viewing an accessible conversation,
+
+When they compose a message,
+
+Then the composer supports multiline input, Enter submission,
+Shift+Enter newlines, and IME composition without accidental submission.
+
+The textarea grows with its content up to its configured maximum height
+and uses internal scrolling beyond that height.
+
+The draft remains available when submission is not confirmed successful
+and is cleared only after a confirmed HTTP `200` or `201` response.
+
+### AC-UI-013 — Safe message submission retry
+
+Given a message submission has an uncertain, processing, or retryable
+outcome,
+
+When the user checks or retries that submission,
+
+Then the frontend reuses the original message content and idempotency key
+rather than creating a new logical submission.
+
+A processing response does not cause the frontend to append unconfirmed
+messages or clear the draft. A confirmed successful response is integrated
+into the active history without duplicate message rendering.
+
+Pending submission state is held in frontend memory and is not guaranteed
+to survive a page reload.
+
+### AC-UI-014 — Accessible chat interaction feedback
+
+Given message history or submission operations are in progress or fail,
+
+When the frontend updates the chat workspace,
+
+Then relevant busy states and loading announcements are exposed
+accessibly, errors are announced, and entering a submission error state
+moves focus to the retry control without causing unnecessary focus changes
+during successful submission.
+
+### AC-UI-015 — Scroll preservation and conversation isolation
+
+Given older messages are prepended to the currently displayed history,
+
+When the message list updates,
+
+Then the user's visible scroll position is preserved.
+
+A concurrent append must not be treated as older content for scroll
+compensation. Asynchronous results from a conversation that is no longer
+active must not modify the newly selected conversation's history.
+
 ## 9. Security and Privacy Acceptance Criteria
 
 **Related requirements:** NFR security and privacy requirements; FR-006, FR-023, and ownership requirements.
@@ -623,14 +711,14 @@ The following details require technical decisions during later phases:
 4. Message persistence behavior when Gemini generation fails.
 5. Whether failed generation attempts are represented as message statuses.
 6. Conversation title generation and fallback behavior.
-7. Message pagination and history-loading strategy.
+7. Message pagination and history-loading strategy: resolved using cursor-based message retrieval, explicit older-page loading, deduplication, retryable pagination errors, and scroll preservation. The frontend uses the server-provided cursor and continuation state.
 8. Context-window limits and truncation strategy.
 9. Gemini model selection and supported generation settings.
 10. Usage metadata availability and cost calculation.
 11. Conversation deletion and backup-retention policy.
 12. Production performance-test conditions and supported-browser matrix.
 
-These decisions should be resolved in their relevant engineering phases rather than guessed during requirements definition.
+All remaining open decisions should be addressed in their relevant engineering phases rather than guessed during requirements definition.
 
 ---
 

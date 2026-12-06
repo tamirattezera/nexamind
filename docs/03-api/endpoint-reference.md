@@ -2,7 +2,7 @@
 
 ## 1. Document Purpose
 
-This document defines the planned REST API endpoints for NexaMind.
+This document describes the versioned REST API implemented for NexaMind. Endpoint behavior and schemas should remain synchronized with the backend implementation.
 
 It describes:
 
@@ -13,7 +13,7 @@ It describes:
 - HTTP status codes.
 - Validation and authorization rules.
 
-The endpoint definitions represent the initial API contract. They must be reviewed and updated as implementation decisions become concrete.
+The endpoint definitions are implementation-aligned reference contracts. Endpoint-specific sections are authoritative where response formats or behavior differ.
 
 ## 2. API Conventions
 
@@ -80,7 +80,7 @@ Example:
 }
 ```
 
-The precise serializer error format will be standardized during implementation.
+The API does not use one universal error envelope. Standard Django REST Framework serializer validation errors are generally field-keyed objects whose values are arrays of messages. Authentication and token errors commonly use a `detail` field. The first-message workflow uses its documented custom `error` envelope for workflow-specific errors. Consult each endpoint's error section for its actual response format.
 
 ---
 
@@ -184,7 +184,9 @@ Security requirements:
 - Do not reveal whether the email or password was incorrect.
 - Do not log credentials or tokens.
 - Login throttling uses the shared production Redis cache. If login protection cannot access its cache, fail closed with `503`.
-- Final token storage and transport strategy must be documented before frontend authentication is implemented.
+- The frontend keeps the access token in JavaScript module memory and stores the refresh token in `sessionStorage`.
+- The refresh token is sent in the JSON request body to the refresh endpoint; refresh tokens are not transported through HttpOnly cookies.
+- `sessionStorage` is accessible to JavaScript and therefore remains exposed to successful cross-site scripting (XSS).
 
 ### 3.3 Refresh Access Token
 
@@ -213,7 +215,7 @@ Expected response:
 }
 ```
 
-The submitted refresh token is blacklisted after successful rotation.
+The submitted refresh token is blacklisted after successful rotation. The frontend sends the refresh token in the JSON request body and stores the rotated pair when the active session remains valid.
 
 Possible errors:
 
@@ -276,6 +278,42 @@ Possible errors:
 
 - `401` — Missing or invalid access token.
 
+
+### 3.6 Logout
+
+**Endpoint:** `POST /api/v1/auth/logout/`
+
+**Authentication:** Required — JWT access token.
+
+**Purpose:** Revoke the authenticated user's supplied refresh token.
+
+Request:
+
+```json
+{
+  "refresh": "<refresh-token>"
+}
+```
+
+**Successful response:**
+
+**204 No Content**
+
+The response has no body. The backend validates that the supplied refresh
+token belongs to the authenticated user and blacklists it. Repeating logout
+with an already-blacklisted refresh token belonging to that user is
+idempotent.
+
+Possible errors:
+
+- `400` — Missing, malformed, expired, invalid, or foreign refresh token.
+  Validation errors use the standard field-keyed DRF response format.
+- `401` — Missing or invalid access token. Authentication errors use the
+  DRF `detail` response format.
+
+**Security note:** Logout revokes the supplied refresh token. It does not
+immediately revoke an already-issued access token. That access token can
+remain valid until its configured expiration.
 ---
 
 ## 4. Conversation Endpoints
@@ -450,9 +488,15 @@ Possible errors:
 
 **Endpoint:** `DELETE /api/v1/conversations/{conversation_id}/`
 
-**Purpose:** Delete a conversation.
+**Purpose:** Delete a conversation owned by the authenticated user.
 
-Expected response:
+The deletion runs in a database transaction. The backend locks the conversation and its associated first-message operations before deleting the conversation and its cascading related records.
+
+Associated first-message operations are transitioned to `CONVERSATION_DELETED`. Their failure metadata is cleared, while their idempotency identity, request fingerprint, fingerprint version, and expiry are preserved. This allows the backend to recognize retries without recreating a deleted conversation.
+
+A matching retry of a deleted first-message operation returns `410 Gone` with error code `FIRST_MESSAGE_OPERATION_DELETED`. Reusing its idempotency key with different request content returns `409 Conflict` with error code `IDEMPOTENCY_KEY_REUSED`. Late provider results must not recreate deleted conversation data.
+
+**Successful response:**
 
 **204 No Content**
 
@@ -463,10 +507,68 @@ Possible errors:
 - `401` — Authentication required.
 - `404` — Conversation does not exist or is not accessible.
 
-Database behavior:
+Account deletion and long-term backup-retention policies remain separate decisions and are not defined by this endpoint.
 
-- The initial design uses cascading deletion for related messages.
-- Account deletion and long-term retention policies remain separate decisions.
+### 4.6 First Message
+
+**Endpoint:** `POST /api/v1/conversations/first-message/`
+
+**Purpose:** Create a new conversation and submit its first user message for AI generation in one idempotent operation. Use this endpoint when starting a conversation with an initial prompt. Use the existing message-generation endpoint for messages submitted to an existing conversation.
+
+**Authentication:** Required. The conversation owner is always the authenticated user.
+
+**Required header:**
+
+| Header | Requirement | Description |
+| --- | --- | --- |
+| `Idempotency-Key` | Required | Canonical UUID v4 identifying this operation. Reuse the same key and identical request content when retrying. |
+
+**Request body:**
+
+- `content`: Required, nonblank string within the configured maximum message length.
+- `custom_instructions`: Optional nullable string. Blank and whitespace-only values are accepted and preserved.
+
+**Successful responses:**
+
+| Status | Meaning |
+| ---: | --- |
+| `201 Created` | A new first-message operation completed successfully. |
+| `200 OK` | A completed operation was replayed. The response contains the previously persisted result. |
+| `202 Accepted` | The operation is still processing. Retry with the same idempotency key and identical request content. |
+
+The completed response contains `conversation`, `user_message`, and `assistant_message`. The assistant message includes the persisted response, model name, token usage, and creation timestamp.
+
+The `202 Accepted` response contains `status`, `operation_id`, `conversation_id`, and a retry message.
+
+**Error responses:**
+
+| Status | Code / condition |
+| ---: | --- |
+| `400` | `VALIDATION_ERROR`, `IDEMPOTENCY_KEY_REQUIRED`, `IDEMPOTENCY_KEY_INVALID`, `CHAT_CONTEXT_LIMIT_EXCEEDED` |
+| `401` | `AUTHENTICATION_REQUIRED` |
+| `409` | `IDEMPOTENCY_KEY_REUSED`, `CHAT_CONTEXT_CHANGED` |
+| `410` | `FIRST_MESSAGE_OPERATION_DELETED`, `FIRST_MESSAGE_OPERATION_EXPIRED` |
+| `429` | `RATE_LIMIT_EXCEEDED` |
+| `500` | `INTERNAL_SERVER_ERROR` or persisted failure using its recorded status |
+| `502` / `504` | Persisted provider failure or timeout using the recorded status |
+| `503` | `CHAT_CONTEXT_UNAVAILABLE` |
+
+All errors use the standard API error envelope:
+
+    {
+      "error": {
+        "code": "ERROR_CODE",
+        "message": "Description.",
+        "details": {}
+      }
+    }
+
+**Idempotency behavior:**
+
+- A matching retry returns the existing operation state or persisted result without creating another conversation or executing generation again.
+- Reusing the key with different request content returns `409 IDEMPOTENCY_KEY_REUSED`.
+- Deleted or expired operations return `410 Gone`.
+- The idempotency key is scoped to the authenticated user.
 
 ---
 
@@ -478,24 +580,37 @@ All message endpoints require authentication and conversation ownership verifica
 
 **Endpoint:** `GET /api/v1/conversations/{conversation_id}/messages/`
 
-**Purpose:** Retrieve messages belonging to a conversation.
+**Purpose:** Retrieve messages belonging to an authenticated user's conversation.
+
+The conversation must belong to the authenticated user. A conversation that does not exist or is not accessible to that user returns `404 Not Found`.
 
 Query parameters:
 
-| Parameter | Type    | Required | Description                 |
-| --------- | ------- | -------- | --------------------------- |
-| page      | integer | No       | Requested page              |
-| page_size | integer | No       | Number of messages per page |
+| Parameter | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `cursor` | string | No | — | Opaque signed cursor returned by the previous response's `next` field. Omit it for the initial page. |
+| `page_size` | integer | No | 30 | Number of messages to return. Must be between 1 and 100. |
 
-Expected response:
+**Pagination behavior:**
 
-**200 OK**
+- The initial request omits `cursor` and returns the newest page of messages.
+- Messages inside each page are ordered chronologically by `created_at`, then `id`.
+- The `next` field contains a signed cursor for retrieving the next older page. It is not a URL.
+- Send that value as the `cursor` query parameter on the next request.
+- The cursor is bound to its conversation and expires after 24 hours.
+- `has_more` indicates whether older messages remain available.
+- When `next` is `null`, there are no additional older pages.
+
+**Example initial request:**
+
+```http
+GET /api/v1/conversations/{conversation_id}/messages/?page_size=30
+```
+
+**Example response — 200 OK:**
 
 ```json
 {
-  "count": 2,
-  "next": null,
-  "previous": null,
   "results": [
     {
       "id": "message-uuid-1",
@@ -509,20 +624,34 @@ Expected response:
       "content": "A REST API is an interface...",
       "created_at": "2026-11-04T10:00:05Z"
     }
-  ]
+  ],
+  "next": "opaque-signed-cursor",
+  "has_more": true
 }
 ```
 
-Ordering:
+**Example older-page request:**
 
-- Messages must be returned in chronological order.
-- Pagination must preserve stable ordering.
+```http
+GET /api/v1/conversations/{conversation_id}/messages/?page_size=30&cursor=opaque-signed-cursor
+```
 
-Possible errors:
+**Message representation:**
 
-- `401` — Authentication required.
-- `404` — Conversation does not exist or is not accessible.
+Each history item contains exactly:
 
+- `id` — message UUID.
+- `role` — `system`, `user`, or `assistant`.
+- `content` — message text.
+- `created_at` — message creation timestamp.
+
+History records do not include generation-only `model` or `usage` metadata. Those fields are returned in the successful generation response when applicable.
+
+**Possible errors:**
+
+- `400` — Invalid or expired cursor, or invalid `page_size`. The response uses standard DRF field-keyed validation errors.
+- `401` — Authentication required or invalid credentials.
+- `404` — Conversation does not exist or is not accessible to the authenticated user.
 ### 5.2 Send Message and Generate AI Response
 
 **Endpoint:** `POST /api/v1/conversations/{conversation_id}/messages/`
@@ -710,9 +839,9 @@ Frontend route protection is not a security boundary.
 
 ## 8. API Implementation Notes
 
-The endpoint definitions are intended to guide implementation using Django REST Framework.
+The endpoint definitions document the API behavior implemented using Django REST Framework.
 
-Potential implementation responsibilities:
+Current implementation responsibilities:
 
 | API concern         | Backend responsibility                     |
 | ------------------- | ------------------------------------------ |
@@ -724,7 +853,7 @@ Potential implementation responsibilities:
 | Database operations | Django ORM                                 |
 | AI generation       | Gemini integration service                 |
 | Response formatting | Serializers and API views                  |
-| Error handling      | Consistent API exception handling          |
+| Error handling      | DRF defaults and endpoint-specific response handling |
 
 Avoid putting the complete Gemini generation workflow inside a large API view. Keep provider communication and business operations in focused service modules.
 
@@ -732,12 +861,12 @@ Avoid putting the complete Gemini generation workflow inside a large API view. K
 
 ## 9. Open API Design Decisions
 
-The following decisions require validation before implementation:
+The following table records current decisions and identifies items that remain open:
 
 | Decision                      | Current direction                                                                                                                 | Finalization point               |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
 | JWT implementation            | JWT-based authentication                                                                                                          | Backend setup                    |
-| Token storage                 | Not finalized                                                                                                                     | Authentication implementation    |
+| Token storage                 | Implemented: access token in JavaScript module memory; refresh token in `sessionStorage`                                         | Authentication implementation    |
 | Pagination                    | DRF pagination                                                                                                                    | API implementation               |
 | Maximum message length        | Not finalized                                                                                                                     | Message validation               |
 | Custom instruction limit      | Not finalized                                                                                                                     | Conversation validation          |
@@ -773,6 +902,6 @@ These features may be considered in later development stages.
 
 ---
 
-**Document status:** Initial endpoint contract
+**Document status:** Implementation-aligned API reference
 **API version:** v1
-**Implementation status:** Not started
+**Implementation status:** Partially implemented; endpoint contracts are maintained incrementally against the backend.
