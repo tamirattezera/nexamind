@@ -1,9 +1,11 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError
+from django.db import IntegrityError, close_old_connections
 from django.test import TransactionTestCase
 from django.utils import timezone
 
@@ -242,6 +244,96 @@ class RecoverStaleTurnsTests(TransactionTestCase):
             ChatTurn.Status.IN_PROGRESS,
         )
         self.assertIsNone(self.chat_turn.completed_at)
+
+    def test_recovery_respects_batch_size_limit(self):
+        old_time = timezone.now() - timedelta(minutes=5)
+
+        ChatTurn.objects.filter(pk=self.chat_turn.pk).update(
+            started_at=old_time,
+        )
+
+        additional_turns = []
+
+        for index in range(2):
+            conversation = Conversation.objects.create(
+                user=self.user,
+                title=f"Additional stale conversation {index}.",
+            )
+            message = Message.objects.create(
+                conversation=conversation,
+                role=Message.Role.USER,
+                content=f"Additional stale request {index}.",
+            )
+            turn = self.create_turn(
+                conversation=conversation,
+                user_message=message,
+            )
+            additional_turns.append(turn)
+
+        ChatTurn.objects.filter(
+            pk__in=[turn.pk for turn in additional_turns],
+        ).update(started_at=old_time)
+
+        recovered = recover_stale_turns(batch_size=2)
+
+        self.assertEqual(recovered, 2)
+        self.assertEqual(
+            ChatTurn.objects.filter(
+                conversation__user=self.user,
+                status=ChatTurn.Status.FAILED,
+            ).count(),
+            2,
+        )
+        self.assertEqual(
+            ChatTurn.objects.filter(
+                conversation__user=self.user,
+                status=ChatTurn.Status.IN_PROGRESS,
+            ).count(),
+            1,
+        )
+
+        recovered_remaining = recover_stale_turns(batch_size=2)
+
+        self.assertEqual(recovered_remaining, 1)
+        self.assertEqual(
+            ChatTurn.objects.filter(
+                conversation__user=self.user,
+                status=ChatTurn.Status.IN_PROGRESS,
+            ).count(),
+            0,
+        )
+
+    def test_concurrent_recovery_workers_recover_a_turn_only_once(self):
+        old_time = timezone.now() - timedelta(minutes=5)
+        ChatTurn.objects.filter(pk=self.chat_turn.pk).update(
+            started_at=old_time,
+        )
+
+        start_barrier = Barrier(2)
+
+        def run_recovery_worker():
+            close_old_connections()
+            try:
+                start_barrier.wait(timeout=10)
+                return recover_stale_turns()
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(
+                lambda _: run_recovery_worker(),
+                range(2),
+            ))
+
+        self.chat_turn.refresh_from_db()
+
+        self.assertEqual(sum(results), 1)
+        self.assertEqual(self.chat_turn.status, ChatTurn.Status.FAILED)
+        self.assertEqual(
+            self.chat_turn.error_code,
+            "CHAT_TURN_PROCESSING_TIMEOUT",
+        )
+        self.assertIsNotNone(self.chat_turn.completed_at)
 
     def test_invalid_batch_size_is_rejected(self):
         for batch_size in (0, -1, 1.5, True, "100"):

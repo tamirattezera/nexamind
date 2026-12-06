@@ -8,6 +8,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from apps.ai.contracts import GenerationResult, TokenCountResult
+from apps.ai.providers.gemini import ProviderError, ProviderTimeoutError
 from apps.conversations.models import ChatTurn, Conversation, Message
 
 User = get_user_model()
@@ -200,6 +201,82 @@ class AuthenticatedWorkflowIntegrationTests(APITestCase):
             ).count(),
             2,
         )
+
+    def test_authenticated_provider_failures_persist_safe_terminal_state(self):
+        failure_cases = (
+            (
+                ProviderTimeoutError("sensitive-provider-detail-timeout"),
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                "AI_PROVIDER_TIMEOUT",
+            ),
+            (
+                ProviderError("sensitive-provider-detail-provider"),
+                status.HTTP_502_BAD_GATEWAY,
+                "AI_PROVIDER_ERROR",
+            ),
+            (
+                RuntimeError("sensitive-provider-detail-internal"),
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                "INTERNAL_SERVER_ERROR",
+            ),
+        )
+
+        for index, (exception, expected_status, expected_code) in enumerate(
+            failure_cases,
+            start=1,
+        ):
+            with self.subTest(error_code=expected_code):
+                conversation = self.create_conversation()
+                content = f"Authenticated provider failure case {index}."
+
+                with (
+                    patch(
+                        "apps.conversations.context.builder.count_tokens",
+                        return_value=TokenCountResult(total_tokens=12),
+                    ) as count_tokens_mock,
+                    patch(
+                        "apps.conversations.services.execution_service.generate_response",
+                        side_effect=exception,
+                    ) as generate_response_mock,
+                ):
+                    response, _ = self.submit_message(
+                        conversation,
+                        content=content,
+                    )
+
+                self.assertEqual(
+                    response.status_code,
+                    expected_status,
+                    response.data,
+                )
+                self.assertEqual(
+                    response.data["error"]["code"],
+                    expected_code,
+                )
+                self.assertNotIn(
+                    "sensitive-provider-detail",
+                    str(response.data),
+                )
+
+                count_tokens_mock.assert_called()
+                generate_response_mock.assert_called_once()
+
+                turn = ChatTurn.objects.get(conversation=conversation)
+                turn.refresh_from_db()
+
+                self.assertEqual(turn.status, ChatTurn.Status.FAILED)
+                self.assertEqual(turn.error_code, expected_code)
+                self.assertIsNone(turn.assistant_message_id)
+                self.assertIsNotNone(turn.completed_at)
+                self.assertIsNone(turn.execution_claim_id)
+                self.assertIsNone(turn.execution_claimed_at)
+
+                messages = list(
+                    Message.objects.filter(conversation=conversation).order_by("id")
+                )
+                self.assertEqual(len(messages), 1)
+                self.assertEqual(messages[0].role, Message.Role.USER)
+                self.assertEqual(messages[0].content, content)
 
     def test_completed_idempotent_replay_does_not_generate_twice(self):
         conversation = self.create_conversation()

@@ -424,22 +424,22 @@ class MessageGenerationAPITests(APITestCase):
     def test_provider_failures_return_expected_http_responses(self):
         failure_cases = (
             (
-                ProviderTimeoutError("simulated timeout"),
+                ProviderTimeoutError("synthetic-secret-provider-detail timeout"),
                 status.HTTP_504_GATEWAY_TIMEOUT,
                 "AI_PROVIDER_TIMEOUT",
             ),
             (
-                ProviderError("simulated provider failure"),
+                ProviderError("synthetic-secret-provider-detail provider failure"),
                 status.HTTP_502_BAD_GATEWAY,
                 "AI_PROVIDER_ERROR",
             ),
             (
-                ImproperlyConfigured("simulated configuration failure"),
+                ImproperlyConfigured("synthetic-secret-provider-detail configuration failure"),
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
                 "INTERNAL_SERVER_ERROR",
             ),
             (
-                RuntimeError("simulated unexpected failure"),
+                RuntimeError("synthetic-secret-provider-detail unexpected failure"),
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
                 "INTERNAL_SERVER_ERROR",
             ),
@@ -494,6 +494,11 @@ class MessageGenerationAPITests(APITestCase):
                     response.data["error"]["code"],
                     expected_code,
                 )
+                self.assertNotIn(
+                    "synthetic-secret-provider-detail",
+                    str(response.data),
+                )
+                self.assertNotIn(str(exception), str(response.data))
 
                 turn.refresh_from_db()
                 self.assertEqual(turn.status, ChatTurn.Status.FAILED)
