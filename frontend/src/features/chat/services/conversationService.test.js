@@ -3,15 +3,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import apiClient from "../../../services/api/apiClient";
 import {
   createFirstMessage,
+  deleteConversation,
+  getArchivedConversations,
   getConversationMessages,
   getConversations,
   sendConversationMessage,
+  updateConversation,
 } from "./conversationService";
 
 vi.mock("../../../services/api/apiClient", () => ({
   default: {
     get: vi.fn(),
     post: vi.fn(),
+    patch: vi.fn(),
+    delete: vi.fn(),
   },
 }));
 
@@ -262,6 +267,61 @@ describe("sendConversationMessage", () => {
 });
 
 
+describe("conversation management service", () => {
+  const conversationId = "conversation-123";
+
+  it("updates a conversation using PATCH and returns the response data", async () => {
+    const updatedConversation = {
+      id: conversationId,
+      title: "Updated title",
+    };
+
+    apiClient.patch.mockResolvedValue({
+      data: updatedConversation,
+    });
+
+    const result = await updateConversation(conversationId, {
+      title: "Updated title",
+    });
+
+    expect(apiClient.patch).toHaveBeenCalledWith(
+      `/conversations/${conversationId}/`,
+      { title: "Updated title" },
+    );
+    expect(result).toEqual(updatedConversation);
+  });
+
+  it("propagates conversation update errors unchanged", async () => {
+    const apiError = new Error("Unable to rename conversation.");
+
+    apiClient.patch.mockRejectedValue(apiError);
+
+    await expect(
+      updateConversation(conversationId, { title: "Updated title" }),
+    ).rejects.toBe(apiError);
+  });
+
+  it("deletes a conversation and returns the HTTP status", async () => {
+    apiClient.delete.mockResolvedValue({ status: 204 });
+
+    const result = await deleteConversation(conversationId);
+
+    expect(apiClient.delete).toHaveBeenCalledWith(
+      `/conversations/${conversationId}/`,
+    );
+    expect(result).toBe(204);
+  });
+
+  it("propagates conversation deletion errors unchanged", async () => {
+    const apiError = new Error("Unable to delete conversation.");
+
+    apiClient.delete.mockRejectedValue(apiError);
+
+    await expect(
+      deleteConversation(conversationId),
+    ).rejects.toBe(apiError);
+  });
+});
 
 
 describe("createFirstMessage", () => {
@@ -325,5 +385,47 @@ describe("createFirstMessage", () => {
     await expect(
       createFirstMessage(content, idempotencyKey),
     ).rejects.toBe(apiError);
+  });
+});
+
+
+describe("getArchivedConversations", () => {
+  it("fetches the first archived page using the default page size", async () => {
+    const paginatedResponse = {
+      count: 1,
+      next: null,
+      previous: null,
+      results: [
+        { id: "archived-1", title: "Archived conversation", is_archived: true },
+      ],
+    };
+
+    apiClient.get.mockResolvedValue({ data: paginatedResponse });
+
+    const result = await getArchivedConversations();
+
+    expect(apiClient.get).toHaveBeenCalledWith("/conversations/archived/", {
+      params: { page: 1, page_size: 20 },
+    });
+    expect(result).toEqual(paginatedResponse);
+  });
+
+  it("passes custom pagination parameters", async () => {
+    apiClient.get.mockResolvedValue({
+      data: { count: 0, next: null, previous: null, results: [] },
+    });
+
+    await getArchivedConversations({ page: 3, pageSize: 10 });
+
+    expect(apiClient.get).toHaveBeenCalledWith("/conversations/archived/", {
+      params: { page: 3, page_size: 10 },
+    });
+  });
+
+  it("propagates archived-list errors unchanged", async () => {
+    const apiError = new Error("Unable to load archived conversations.");
+    apiClient.get.mockRejectedValue(apiError);
+
+    await expect(getArchivedConversations()).rejects.toBe(apiError);
   });
 });

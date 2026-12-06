@@ -1,6 +1,10 @@
 import axios from "axios";
 import { API_BASE_URL } from "../../config/env";
-import { refreshSession } from "../../features/auth/services/refreshSession";
+import {
+  getActiveSessionGeneration,
+  isSessionGenerationActive,
+  refreshSession,
+} from "../../features/auth/services/refreshSession";
 import { getAccessToken } from "../../features/auth/services/tokenStorage";
 
 const apiClient = axios.create({
@@ -11,9 +15,25 @@ const apiClient = axios.create({
 });
 
 apiClient.interceptors.request.use((config) => {
+  if (config.skipAuthRefresh) {
+    return config;
+  }
+
+  const generation =
+    config._authSessionGeneration ?? getActiveSessionGeneration();
+
+  if (generation === null || generation === undefined) {
+    return config;
+  }
+
+  if (!isSessionGenerationActive(generation)) {
+    return Promise.reject(new Error("Authentication session is no longer active."));
+  }
+
+  config._authSessionGeneration = generation;
   const accessToken = getAccessToken();
 
-  if (!config.skipAuthRefresh && accessToken) {
+  if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`;
   }
 
@@ -21,9 +41,30 @@ apiClient.interceptors.request.use((config) => {
 });
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    const generation = response.config?._authSessionGeneration;
+
+    if (
+      generation !== undefined &&
+      !isSessionGenerationActive(generation)
+    ) {
+      return Promise.reject(
+        new Error("Authentication session is no longer active."),
+      );
+    }
+
+    return response;
+  },
   async (error) => {
     const originalRequest = error.config;
+
+    if (
+      error.response?.status === 401 &&
+      originalRequest?._authSessionGeneration !== undefined &&
+      !isSessionGenerationActive(originalRequest._authSessionGeneration)
+    ) {
+      return Promise.reject(error);
+    }
 
     if (
       error.response?.status !== 401 ||
@@ -38,9 +79,17 @@ apiClient.interceptors.response.use(
     originalRequest._retry = true;
 
     try {
-      const newAccessToken = await refreshSession();
+      const tokens = await refreshSession(
+        originalRequest._authSessionGeneration,
+      );
 
-      originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
+      if (
+        !isSessionGenerationActive(originalRequest._authSessionGeneration)
+      ) {
+        return Promise.reject(error);
+      }
+
+      originalRequest.headers.Authorization = `Bearer ${tokens.access}`;
 
       return apiClient(originalRequest);
     } catch {

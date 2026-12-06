@@ -1,7 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-
 import MessageItem from "./MessageItem";
-import "./MessageHistory.css";
 
 function hasOlderMessagesBeenPrepended(previousMessages, nextMessages) {
   if (

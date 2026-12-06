@@ -7,23 +7,70 @@ import {
 } from "./tokenStorage";
 import { emitAuthSessionEvent } from "./authSessionEvents";
 
-let refreshPromise = null;
+let generationCounter = 0;
+let activeSessionGeneration = null;
+const refreshOperations = new Map();
 
-export function refreshSession() {
-  if (refreshPromise) {
-    return refreshPromise;
+export function startSessionGeneration() {
+  generationCounter += 1;
+  activeSessionGeneration = generationCounter;
+  return activeSessionGeneration;
+}
+
+export function ensureSessionGeneration() {
+  return activeSessionGeneration ?? startSessionGeneration();
+}
+
+export function getActiveSessionGeneration() {
+  return activeSessionGeneration;
+}
+
+export function isSessionGenerationActive(generation) {
+  return (
+    generation !== null &&
+    generation !== undefined &&
+    activeSessionGeneration === generation
+  );
+}
+
+export function invalidateSessionGeneration(generation = activeSessionGeneration) {
+  if (!isSessionGenerationActive(generation)) {
+    return false;
+  }
+
+  activeSessionGeneration = null;
+  generationCounter += 1;
+  return true;
+}
+
+export function getInFlightRefresh(generation) {
+  return refreshOperations.get(generation) ?? null;
+}
+
+export function refreshSession(generation = activeSessionGeneration) {
+  if (!isSessionGenerationActive(generation)) {
+    return Promise.reject(new Error("Authentication session is no longer active."));
+  }
+
+  const existingOperation = refreshOperations.get(generation);
+  if (existingOperation) {
+    return existingOperation;
   }
 
   const refreshToken = getRefreshToken();
 
   if (!refreshToken) {
-    clearTokens();
-    emitAuthSessionEvent("session-expired");
+    if (isSessionGenerationActive(generation)) {
+      clearTokens();
+      invalidateSessionGeneration(generation);
+      emitAuthSessionEvent("session-expired");
+    }
 
     return Promise.reject(new Error("No refresh token is available."));
   }
 
-  refreshPromise = (async () => {
+  let operation;
+  operation = (async () => {
     try {
       const data = await refreshTokenRequest(refreshToken);
 
@@ -36,24 +83,35 @@ export function refreshSession() {
         throw new Error("Invalid token refresh response.");
       }
 
-      setAccessToken(data.access);
-      setRefreshToken(data.refresh);
+      if (isSessionGenerationActive(generation)) {
+        setAccessToken(data.access);
+        setRefreshToken(data.refresh);
+      }
 
-      return data.access;
+      return {
+        access: data.access,
+        refresh: data.refresh,
+      };
     } catch (error) {
-      if (error.response?.status === 401) {
-        clearTokens();
-        emitAuthSessionEvent("session-expired");
-      } else {
-        setAccessToken(null);
-        emitAuthSessionEvent("session-unavailable");
+      if (isSessionGenerationActive(generation)) {
+        if (error.response?.status === 401) {
+          clearTokens();
+          invalidateSessionGeneration(generation);
+          emitAuthSessionEvent("session-expired");
+        } else {
+          setAccessToken(null);
+          emitAuthSessionEvent("session-unavailable");
+        }
       }
 
       throw error;
-    } finally {
-      refreshPromise = null;
     }
-  })();
+  })().finally(() => {
+    if (refreshOperations.get(generation) === operation) {
+      refreshOperations.delete(generation);
+    }
+  });
 
-  return refreshPromise;
+  refreshOperations.set(generation, operation);
+  return operation;
 }

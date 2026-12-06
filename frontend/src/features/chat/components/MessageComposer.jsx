@@ -1,7 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
-import "./MessageComposer.css";
-
 function MessageComposer({
   status = "idle",
   error = null,
@@ -50,6 +48,12 @@ function MessageComposer({
   const isProcessing = status === "processing";
   const isError = status === "error";
   const isLocked = isSubmitting || isProcessing || isError;
+  const errorCode =
+    error?.response?.data?.error?.code ??
+    error?.response?.data?.code ??
+    error?.code;
+  const isArchivedError =
+    errorCode === "CONVERSATION_ARCHIVED";
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -103,13 +107,14 @@ function MessageComposer({
       {isError && (
         <div className="message-composer__error" role="alert">
           <p>
-            Your message couldn't be sent. You can retry the original message
-            or edit it.
+            {isArchivedError
+              ? "This conversation is archived. Restore it from Archived before sending a new message."
+              : "Your message couldn't be sent. You can retry the original message or edit it."}
           </p>
 
-          {error?.code && (
+          {errorCode && (
             <span className="message-composer__error-code">
-              {error.code}
+              {errorCode}
             </span>
           )}
 

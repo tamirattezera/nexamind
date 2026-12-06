@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import useAuth from "../hooks/useAuth";
-import "./LoginPage.css";
 
 function getLoginErrorMessage(error) {
   const status = error.response?.status;
@@ -96,6 +95,13 @@ function LoginPage() {
           <h1 id="login-title">Sign in to your workspace</h1>
           <p>Continue your conversations and pick up where you left off.</p>
         </div>
+
+        {location.state?.logoutUnconfirmed && (
+          <p className="auth-error" role="alert">
+            You are signed out on this device, but server-side token revocation
+            could not be confirmed.
+          </p>
+        )}
 
         <form className="auth-form" onSubmit={handleSubmit}>
           <div className="auth-field">

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { register } from "../services/authService";
-import "./RegisterPage.css";
 
 function getRegistrationErrors(error) {
   const data = error.response?.data;

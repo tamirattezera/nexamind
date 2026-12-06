@@ -126,6 +126,78 @@ describe("ArchivedConversationsPage", () => {
     ).toBeNull();
   });
 
+  it("restores only the selected conversation when multiple conversations are archived", async () => {
+    const onConversationRestored = vi.fn();
+
+    getArchivedConversations.mockResolvedValueOnce({
+      ...firstPage,
+      count: 2,
+      results: [
+        ...firstPage.results,
+        {
+          id: "archived-2",
+          title: "Archived second conversation",
+          is_archived: true,
+        },
+      ],
+    });
+
+    renderArchivedPage(onConversationRestored);
+
+    await screen.findByRole("heading", {
+      name: "Archived first conversation",
+    });
+    await screen.findByRole("heading", {
+      name: "Archived second conversation",
+    });
+
+    const restoreButtons = screen.getAllByRole("button", {
+      name: "Restore",
+    });
+    fireEvent.click(restoreButtons[0]);
+
+    await waitFor(() => {
+      expect(updateConversation).toHaveBeenCalledWith("archived-1", {
+        is_archived: false,
+      });
+    });
+
+    expect(
+      screen.queryByRole("heading", {
+        name: "Archived first conversation",
+      }),
+    ).toBeNull();
+
+    expect(
+      screen.getByRole("heading", {
+        name: "Archived second conversation",
+      }),
+    ).not.toBeNull();
+
+    expect(onConversationRestored).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not refresh the active sidebar when restoration fails", async () => {
+    const onConversationRestored = vi.fn();
+    updateConversation.mockRejectedValueOnce(new Error("Network error"));
+
+    renderArchivedPage(onConversationRestored);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Restore" }),
+    );
+
+    expect(await screen.findByRole("alert")).not.toBeNull();
+
+    expect(
+      screen.getByRole("heading", {
+        name: "Archived first conversation",
+      }),
+    ).not.toBeNull();
+
+    expect(onConversationRestored).not.toHaveBeenCalled();
+  });
+
   it("keeps the conversation visible and reports a restore failure", async () => {
     updateConversation.mockRejectedValueOnce(new Error("Network error"));
     renderArchivedPage();

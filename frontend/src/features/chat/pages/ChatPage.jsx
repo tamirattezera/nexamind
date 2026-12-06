@@ -1,11 +1,9 @@
 import { useNavigate, useOutletContext, useParams } from "react-router-dom";
-
 import MessageComposer from "../components/MessageComposer";
 import MessageHistory from "../components/MessageHistory";
 import useFirstMessageSubmission from "../hooks/useFirstMessageSubmission";
 import useMessageHistory from "../hooks/useMessageHistory";
 import useMessageSubmission from "../hooks/useMessageSubmission";
-import "./ChatPage.css";
 
 function WelcomeScreen() {
   const navigate = useNavigate();

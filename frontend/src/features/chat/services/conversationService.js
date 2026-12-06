@@ -1,7 +1,28 @@
 import apiClient from "../../../services/api/apiClient";
 
-export async function getConversations({ page = 1, pageSize = 20 } = {}) {
+export async function getConversations({
+  page = 1,
+  pageSize = 20,
+  search = "",
+} = {}) {
+  const normalizedSearch = search.trim();
+
   const response = await apiClient.get("/conversations/", {
+    params: {
+      page,
+      page_size: pageSize,
+      ...(normalizedSearch ? { search: normalizedSearch } : {}),
+    },
+  });
+
+  return response.data;
+}
+
+export async function getArchivedConversations({
+  page = 1,
+  pageSize = 20,
+} = {}) {
+  const response = await apiClient.get("/conversations/archived/", {
     params: {
       page,
       page_size: pageSize,
@@ -10,6 +31,24 @@ export async function getConversations({ page = 1, pageSize = 20 } = {}) {
 
   return response.data;
 }
+
+export async function updateConversation(conversationId, updates) {
+  const response = await apiClient.patch(
+    `/conversations/${conversationId}/`,
+    updates,
+  );
+
+  return response.data;
+}
+
+export async function deleteConversation(conversationId) {
+  const response = await apiClient.delete(
+    `/conversations/${conversationId}/`,
+  );
+
+  return response.status;
+}
+
 export async function getConversationMessages(
   conversationId,
   { cursor, pageSize = 30, signal } = {},
