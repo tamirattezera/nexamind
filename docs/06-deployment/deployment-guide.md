@@ -196,23 +196,32 @@ Important settings include:
 | `DJANGO_DEBUG`                                                                           | `False`                                                                                                       |
 | `DJANGO_SECRET_KEY`                                                                      | Strong, private secret                                                                                        |
 | `DJANGO_ALLOWED_HOSTS`                                                                   | Explicit production hostnames                                                                                 |
-| `DJANGO_CORS_ALLOWED_ORIGINS`                                                            | Configure when the frontend origin is known                                                                   |
+| `DJANGO_CORS_ALLOWED_ORIGINS`                                                            | Explicit trusted HTTPS frontend origins; wildcard access disabled                                             |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`                                | Production PostgreSQL connection                                                                              |
 | `DB_CONNECT_TIMEOUT`                                                                     | PostgreSQL connection-establishment timeout in seconds; affects application database connections (default: 2) |
 | `HEALTH_CHECK_DB_STATEMENT_TIMEOUT_MS`                                                   | Maximum duration of each readiness-check SQL statement in milliseconds (default: 2000)                        |
 | `REDIS_URL`                                                                              | Shared production Redis connection; required when `DJANGO_DEBUG=False`                                        |
 | `REDIS_SOCKET_CONNECT_TIMEOUT`                                                           | Production Redis connection-establishment timeout in seconds (default: 2)                                     |
 | `REDIS_SOCKET_TIMEOUT`                                                                   | Production Redis socket-operation timeout in seconds (default: 2)                                             |
-| `DJANGO_SECURE_SSL_REDIRECT`                                                             | Enable when HTTPS is configured                                                                               |
-| `DJANGO_SESSION_COOKIE_SECURE`                                                           | Enable for HTTPS production                                                                                   |
-| `DJANGO_CSRF_COOKIE_SECURE`                                                              | Enable for HTTPS production                                                                                   |
-| `DJANGO_SECURE_HSTS_SECONDS`                                                             | Configure after HTTPS verification                                                                            |
+| `DJANGO_SECURE_SSL_REDIRECT`                                                             | `True`; verify HTTPS and trusted reverse-proxy configuration first                                            |
+| `DJANGO_SESSION_COOKIE_SECURE`                                                           | `True`                                                                                                        |
+| `DJANGO_CSRF_COOKIE_SECURE`                                                              | `True`                                                                                                        |
+| `DJANGO_SECURE_HSTS_SECONDS`                                                             | Positive duration, selected after HTTPS verification                                                          |
 | `GEMINI_API_KEY`                                                                         | Backend secret                                                                                                |
 | `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_TIMEOUT_MS` | Verified provider configuration                                                                               |
 | `CHAT_CONTEXT_MAX_INPUT_TOKENS`, `CHAT_MAX_MESSAGE_LENGTH`                               | Application limits                                                                                            |
 | `CHAT_GENERATION_RATE_LIMIT`, `CHAT_GENERATION_RATE_WINDOW_SECONDS`                      | Generation rate-limit configuration                                                                           |
 
 Do not copy development settings blindly into production.
+
+The production Django security check rejects missing HTTPS redirects,
+insecure session or CSRF cookies, non-positive HSTS durations, empty or
+wildcard allowed-host lists, and empty or unrestricted CORS origins.
+
+When TLS terminates at a reverse proxy, verify trusted forwarded-protocol
+handling before enabling redirects. Do not trust forwarded headers from
+untrusted clients. Start with a reviewed HSTS duration; do not enable
+subdomain or preload policies until every affected hostname is HTTPS-ready.
 
 ### 5.3 Dependencies
 

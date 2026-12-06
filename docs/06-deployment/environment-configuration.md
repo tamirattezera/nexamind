@@ -167,6 +167,30 @@ Examples:
 
 Do not use real production secrets as default fallback values.
 
+### 4.3 Production HTTPS and browser-origin requirements
+
+When `DJANGO_DEBUG=False`, the production security system check requires:
+
+- `DJANGO_SECURE_SSL_REDIRECT=True`.
+- `DJANGO_SESSION_COOKIE_SECURE=True`.
+- `DJANGO_CSRF_COOKIE_SECURE=True`.
+- `DJANGO_SECURE_HSTS_SECONDS` greater than zero.
+- Explicit `DJANGO_ALLOWED_HOSTS` entries; wildcard hosts are rejected.
+- Explicit `DJANGO_CORS_ALLOWED_ORIGINS` entries; wildcard origins and
+  `CORS_ALLOW_ALL_ORIGINS=True` are rejected.
+
+These checks run through Django's security system-check tag. They do not
+replace deployment review or HTTPS verification.
+
+If a reverse proxy or load balancer terminates TLS, configure Django's
+trusted proxy HTTPS detection only when that proxy is trusted and reliably
+overwrites the forwarded-protocol header. Incorrect proxy configuration
+can cause HTTPS redirect loops or allow spoofed forwarded headers.
+
+Introduce HSTS cautiously. Verify HTTPS, certificates, subdomains, and
+deployment behavior before selecting a longer duration or enabling
+`includeSubDomains` or preload policies.
+
 ## 5. Frontend Configuration
 
 The React frontend requires public configuration, primarily the backend API URL.
@@ -211,8 +235,8 @@ The following inventory defines the expected configuration categories.
 | -------- | -------- | --------- | ------- |
 | `DJANGO_SECRET_KEY` | Yes | Yes | Django cryptographic signing |
 | `DJANGO_DEBUG` | Has a default; set explicitly | No | Development or production mode |
-| `DJANGO_ALLOWED_HOSTS` | Configure for deployment | No | Accepted hostnames |
-| `DJANGO_CORS_ALLOWED_ORIGINS` | Configure when frontend origin is known | No | Comma-separated allowed browser origins |
+| `DJANGO_ALLOWED_HOSTS` | Required in production | No | Explicit accepted production hostnames; wildcard rejected |
+| `DJANGO_CORS_ALLOWED_ORIGINS` | Required in production | No | Explicit trusted browser origins; wildcard access rejected |
 | `DB_NAME` | Yes | No | PostgreSQL database name |
 | `DB_USER` | Yes | Depends on deployment | PostgreSQL username |
 | `DB_PASSWORD` | Yes | Yes | PostgreSQL password |
@@ -232,10 +256,10 @@ The following inventory defines the expected configuration categories.
 | `CHAT_MAX_MESSAGE_LENGTH` | Has a default | No | Maximum user-message length |
 | `CHAT_GENERATION_RATE_LIMIT` | Has a default | No | Generation submissions per window |
 | `CHAT_GENERATION_RATE_WINDOW_SECONDS` | Has a default | No | Generation rate-limit window |
-| `DJANGO_SECURE_SSL_REDIRECT` | Has a default | No | HTTPS redirect behavior |
-| `DJANGO_SESSION_COOKIE_SECURE` | Has a default | No | Secure session-cookie setting |
-| `DJANGO_CSRF_COOKIE_SECURE` | Has a default | No | Secure CSRF-cookie setting |
-| `DJANGO_SECURE_HSTS_SECONDS` | Has a default | No | HSTS duration |
+| `DJANGO_SECURE_SSL_REDIRECT` | Required in production | No | HTTPS redirect behavior |
+| `DJANGO_SESSION_COOKIE_SECURE` | Required in production | No | Secure session-cookie setting |
+| `DJANGO_CSRF_COOKIE_SECURE` | Required in production | No | Secure CSRF-cookie setting |
+| `DJANGO_SECURE_HSTS_SECONDS` | Required in production | No | HSTS duration |
 
 These names and defaults reflect the current `backend/config/settings.py`.
 
@@ -495,7 +519,10 @@ Never solve configuration problems by exposing secrets in logs or error response
 - [ ] Gemini API key is protected.
 - [ ] Production debug mode is disabled.
 - [ ] Allowed hosts are explicit.
-- [ ] CORS origins are restricted.
+- [ ] CORS origins are explicit and wildcard access is disabled.
+- [ ] HTTPS redirects are enabled and verified.
+- [ ] Session and CSRF cookies use the Secure attribute.
+- [ ] HSTS has a reviewed positive duration.
 
 ### Frontend
 
