@@ -17,6 +17,21 @@ class GeminiConfig:
     thinking_level: str
     max_output_tokens: int
     timeout_ms: int
+    base_url: str | None = None
+
+
+def get_gemini_base_url() -> str | None:
+    """Return the validated local provider URL for isolated E2E tests."""
+    if not getattr(settings, "E2E_TESTING", False):
+        return None
+
+    base_url = getattr(settings, "GEMINI_BASE_URL", None)
+    if base_url != "http://127.0.0.1:8765":
+        raise ImproperlyConfigured(
+            "E2E Gemini base URL must use the local test stub."
+        )
+
+    return base_url
 
 
 def get_gemini_config() -> GeminiConfig:
@@ -43,10 +58,13 @@ def get_gemini_config() -> GeminiConfig:
     if settings.GEMINI_TIMEOUT_MS <= 0:
         raise ImproperlyConfigured("GEMINI_TIMEOUT_MS must be greater than zero.")
 
+    base_url = get_gemini_base_url()
+
     return GeminiConfig(
         api_key=api_key,
         model=model,
         thinking_level=thinking_level,
         max_output_tokens=settings.GEMINI_MAX_OUTPUT_TOKENS,
         timeout_ms=settings.GEMINI_TIMEOUT_MS,
+        base_url=base_url,
     )

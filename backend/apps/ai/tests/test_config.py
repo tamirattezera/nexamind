@@ -21,6 +21,27 @@ class GeminiConfigTests(SimpleTestCase):
         self.assertEqual(config.thinking_level, "LOW")
         self.assertEqual(config.max_output_tokens, 8192)
         self.assertEqual(config.timeout_ms, 60000)
+        self.assertIsNone(config.base_url)
+
+    def test_uses_loopback_base_url_only_in_e2e_mode(self):
+        with self.settings(
+            E2E_TESTING=True,
+            GEMINI_BASE_URL="http://127.0.0.1:8765",
+        ):
+            config = get_gemini_config()
+
+        self.assertEqual(config.base_url, "http://127.0.0.1:8765")
+
+    def test_rejects_non_loopback_e2e_base_url(self):
+        with self.settings(
+            E2E_TESTING=True,
+            GEMINI_BASE_URL="https://generativelanguage.googleapis.com",
+        ):
+            with self.assertRaisesMessage(
+                ImproperlyConfigured,
+                "E2E Gemini base URL must use the local test stub.",
+            ):
+                get_gemini_config()
 
     def test_strips_api_key_and_model_whitespace(self):
         with self.settings(

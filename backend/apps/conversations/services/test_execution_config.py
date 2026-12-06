@@ -43,6 +43,39 @@ class ReconstructGenerationConfigTests(SimpleTestCase):
             ),
         )
 
+    @override_settings(
+        E2E_TESTING=True,
+        GEMINI_BASE_URL="http://127.0.0.1:8765",
+        GEMINI_API_KEY="e2e-test-key",
+        GEMINI_TIMEOUT_MS=5000,
+    )
+    def test_reconstructs_validated_e2e_base_url(self):
+        config = reconstruct_generation_config(self.chat_turn)
+
+        self.assertEqual(config.base_url, "http://127.0.0.1:8765")
+        self.assertEqual(config.model, "gemini-accepted-model")
+        self.assertEqual(config.thinking_level, "HIGH")
+
+    @override_settings(
+        E2E_TESTING=False,
+        GEMINI_BASE_URL="http://127.0.0.1:8765",
+    )
+    def test_normal_configuration_keeps_base_url_none(self):
+        config = reconstruct_generation_config(self.chat_turn)
+
+        self.assertIsNone(config.base_url)
+
+    @override_settings(
+        E2E_TESTING=True,
+        GEMINI_BASE_URL="https://example.invalid",
+    )
+    def test_rejects_non_loopback_e2e_base_url(self):
+        with self.assertRaisesMessage(
+            ImproperlyConfigured,
+            "E2E Gemini base URL must use the local test stub.",
+        ):
+            reconstruct_generation_config(self.chat_turn)
+
     def test_rejects_missing_metadata(self):
         self.chat_turn.generation_metadata = None
 

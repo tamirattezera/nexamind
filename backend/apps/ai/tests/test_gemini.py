@@ -285,6 +285,7 @@ class GeminiProviderTests(SimpleTestCase):
         http_options = client_factory.call_args.kwargs["http_options"]
 
         self.assertEqual(http_options.timeout, 60000)
+        self.assertIsNone(http_options.base_url)
 
         retry_options = http_options.retry_options
         self.assertEqual(retry_options.attempts, 2)
@@ -295,6 +296,24 @@ class GeminiProviderTests(SimpleTestCase):
         self.assertEqual(retry_options.http_status_codes, [503, 504])
         self.assertIsInstance(http_options.httpx_client, httpx2.Client)
 
+        provider.close()
+
+    def test_passes_configured_e2e_base_url_to_sdk(self):
+        from dataclasses import replace
+
+        config = replace(
+            self.config,
+            base_url="http://127.0.0.1:8765",
+        )
+
+        with patch("apps.ai.providers.gemini.genai.Client") as client_factory:
+            provider = GeminiProvider(config=config)
+
+        http_options = client_factory.call_args.kwargs["http_options"]
+        self.assertEqual(
+            http_options.base_url,
+            "http://127.0.0.1:8765",
+        )
         provider.close()
 
     def test_retries_503_and_504_once_then_succeeds(self):

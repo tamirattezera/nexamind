@@ -1,4 +1,8 @@
-from apps.ai.config import ALLOWED_THINKING_LEVELS, GeminiConfig
+from apps.ai.config import (
+    ALLOWED_THINKING_LEVELS,
+    GeminiConfig,
+    get_gemini_base_url,
+)
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
@@ -79,4 +83,5 @@ def reconstruct_generation_config(chat_turn: ChatTurn) -> GeminiConfig:
         thinking_level=thinking_level,
         max_output_tokens=max_output_tokens,
         timeout_ms=timeout_ms,
+        base_url=get_gemini_base_url(),
     )

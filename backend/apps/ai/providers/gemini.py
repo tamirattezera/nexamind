@@ -368,6 +368,7 @@ class GeminiProvider:
                 api_key=self.config.api_key,
                 http_options=types.HttpOptions(
                     timeout=self.config.timeout_ms,
+                    base_url=self.config.base_url,
                     retry_options=types.HttpRetryOptions(
                         attempts=effective_max_attempts,
                         initial_delay=1.0,
