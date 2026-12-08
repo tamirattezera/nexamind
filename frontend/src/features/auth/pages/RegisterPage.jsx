@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { register } from "../services/authService";
+import BrandMark from "../../../components/brand/BrandMark";
 
 function getRegistrationErrors(error) {
   const data = error.response?.data;
@@ -71,7 +72,7 @@ function RegisterPage() {
       <main className="auth-page">
         <section className="auth-card" aria-labelledby="register-success-title">
           <Link className="auth-brand" to="/login" aria-label="NexaMind home">
-            <span className="brand-mark">N</span>
+            <BrandMark />
             <span>NexaMind</span>
           </Link>
 
@@ -93,7 +94,7 @@ function RegisterPage() {
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="register-title">
         <Link className="auth-brand" to="/login" aria-label="NexaMind home">
-          <span className="brand-mark">N</span>
+          <BrandMark />
           <span>NexaMind</span>
         </Link>
 

@@ -4,6 +4,7 @@ import useAuth from "../../features/auth/hooks/useAuth";
 import { getActiveSessionGeneration } from "../../features/auth/services/refreshSession";
 import AccountMenu from "./AccountMenu";
 import ConversationList from "../../features/chat/components/ConversationList";
+import BrandMark from "../brand/BrandMark";
 
 function isVisibleElement(element) {
   let current = element;
@@ -159,9 +160,7 @@ function AppLayout() {
       >
         <div className="sidebar-header flex items-center justify-between gap-3">
           <Link className="brand inline-flex w-fit items-center gap-[11px] text-primary-text text-[19px] font-[650] tracking-[-0.6px] no-underline" to="/chat" aria-label="NexaMind home">
-            <span className="brand-mark" aria-hidden="true">
-              N
-            </span>
+            <BrandMark />
             <span>NexaMind</span>
           </Link>
 

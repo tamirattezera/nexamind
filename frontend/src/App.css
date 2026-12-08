@@ -2,12 +2,19 @@
   display: grid;
   width: 34px;
   height: 34px;
+  flex: 0 0 auto;
   place-items: center;
+  overflow: hidden;
+  border: 1px solid rgb(233 162 59 / 28%);
   border-radius: 11px;
-  color: var(--text-on-accent);
-  background: var(--color-accent);
-  font-size: 18px;
-  font-weight: 700;
+  color: var(--color-accent);
+  background: #20232c;
+}
+
+.brand-mark svg {
+  display: block;
+  width: 24px;
+  height: 24px;
 }
 
 

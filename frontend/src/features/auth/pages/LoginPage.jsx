@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import useAuth from "../hooks/useAuth";
+import BrandMark from "../../../components/brand/BrandMark";
 
 function getLoginErrorMessage(error) {
   const status = error.response?.status;
@@ -86,7 +87,7 @@ function LoginPage() {
     <main className="auth-page">
       <section className="auth-card" aria-labelledby="login-title">
         <Link className="auth-brand" to="/login" aria-label="NexaMind home">
-          <span className="brand-mark">N</span>
+          <BrandMark />
           <span>NexaMind</span>
         </Link>
 
