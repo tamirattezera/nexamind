@@ -41,28 +41,52 @@ NexaMind uses a separated frontend and backend deployment model.
           v                 v
      FRONTEND           BACKEND API
      React + Vite       Django + DRF
-     Vercel             Render (candidate)
+     Vercel             Render Free
                             |
                +------------+------------+
-               |            |            |
-               v            v            v
-           PostgreSQL    Gemini API   Application
-           Neon          Google       Monitoring
+               |            |            |            |
+               v            v            v            v
+           PostgreSQL    Gemini API   Redis Cache   Application
+           Neon          Google       Upstash       Monitoring
 ```
 
 This architecture separates the user interface, application logic, persistent data, and AI provider integration.
 
 ### 2.2 Deployment Components
 
-| Component      | Technology   | Candidate platform |
-| -------------- | ------------ | ------------------ |
-| Frontend       | React + Vite | Vercel             |
-| Backend        | Django + DRF | Render             |
-| Database       | PostgreSQL   | Neon               |
-| AI provider    | Gemini API   | Google             |
-| Source control | Git          | GitHub             |
+| Component      | Technology   | Selected platform / service |
+| -------------- | ------------ | --------------------------- |
+| Frontend       | React + Vite | Vercel Hobby                |
+| Backend        | Django + DRF | Render Free Web Service     |
+| Database       | PostgreSQL   | Neon Free                   |
+| Cache          | Redis        | Upstash Redis Free          |
+| AI provider    | Gemini API   | Google                      |
+| Source control | Git          | GitHub                      |
 
-**Important:** These hosting platforms are initial candidates, not irreversible architecture decisions. Their current availability, pricing, resource limits, regional support, and production suitability must be verified before deployment.
+### 2.3 Selected Free-Tier Portfolio Deployment
+
+The initial deployment target is a **$0/month personal/student portfolio preview**.
+The selected providers are:
+
+- **Vercel Hobby:** React + Vite frontend.
+- **Render Free:** Django + DRF backend running through Gunicorn.
+- **Neon Free:** PostgreSQL database.
+- **Upstash Redis Free:** production cache endpoint for Django.
+- **Google Gemini API:** AI generation provider, subject to applicable API quotas and billing terms.
+
+This selection reflects the current application architecture. It does not mean that accounts, services, credentials, or deployments have been created or tested.
+
+**Free-tier limitations and operating assumptions:**
+
+- Vercel Hobby is intended for personal, non-commercial use.
+- Render Free web services can spin down after inactivity, causing cold starts. Their local filesystem is ephemeral.
+- Neon Free and Upstash Redis Free have usage, storage, compute, bandwidth, and command limits. Verify the current quotas and terms before provisioning.
+- Provider features, free-tier eligibility, regional availability, and limits can change.
+- Free tiers do not establish production-grade availability, backup, recovery, support, or service-level guarantees.
+
+Use Neon rather than an expiring free PostgreSQL service for this portfolio configuration. Do not store persistent user uploads on the Render service filesystem unless a separate persistent storage service is configured.
+
+This stack is intended for demonstration and learning, not business-critical or sensitive user data. A production launch requires a separate review of security, backups, recovery, monitoring, capacity, provider terms, and service-level requirements.
 
 ## 3. Deployment Environments
 
@@ -198,6 +222,7 @@ Important settings include:
 | `DJANGO_ALLOWED_HOSTS`                                                                   | Explicit production hostnames                                                                                 |
 | `DJANGO_CORS_ALLOWED_ORIGINS`                                                            | Explicit trusted HTTPS frontend origins; wildcard access disabled                                             |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`                                | Production PostgreSQL connection                                                                              |
+| `DB_SSLMODE` | `require` for hosted Neon; local development defaults to `prefer` |
 | `DB_CONNECT_TIMEOUT`                                                                     | PostgreSQL connection-establishment timeout in seconds; affects application database connections (default: 2) |
 | `HEALTH_CHECK_DB_STATEMENT_TIMEOUT_MS`                                                   | Maximum duration of each readiness-check SQL statement in milliseconds (default: 2000)                        |
 | `REDIS_URL`                                                                              | Shared production Redis connection; required when `DJANGO_DEBUG=False`                                        |
@@ -207,6 +232,8 @@ Important settings include:
 | `DJANGO_SESSION_COOKIE_SECURE`                                                           | `True`                                                                                                        |
 | `DJANGO_CSRF_COOKIE_SECURE`                                                              | `True`                                                                                                        |
 | `DJANGO_SECURE_HSTS_SECONDS`                                                             | Positive duration, selected after HTTPS verification                                                          |
+| `FIRST_MESSAGE_USER_KEY_VERSION`                                                         | Active first-message key version; must exist in the configured keyring                                       |
+| `FIRST_MESSAGE_USER_KEY_SECRETS`                                                         | Backend secret keyring; preserve existing key material                                                       |
 | `GEMINI_API_KEY`                                                                         | Backend secret                                                                                                |
 | `GEMINI_MODEL`, `GEMINI_THINKING_LEVEL`, `GEMINI_MAX_OUTPUT_TOKENS`, `GEMINI_TIMEOUT_MS` | Verified provider configuration                                                                               |
 | `CHAT_CONTEXT_MAX_INPUT_TOKENS`, `CHAT_MAX_MESSAGE_LENGTH`                               | Application limits                                                                                            |
@@ -327,7 +354,7 @@ The production database must support:
 - Backup and recovery.
 - Appropriate connection limits.
 
-Neon PostgreSQL is the initial candidate.
+Neon Free is the selected PostgreSQL provider for the portfolio deployment, subject to the limitations documented in Section 2.3.
 
 ### 6.2 Connection Configuration
 
@@ -341,10 +368,11 @@ DB_USER=nexamind_user
 DB_PASSWORD=replace-with-your-database-password
 DB_HOST=your-postgresql-host
 DB_PORT=5432
+DB_SSLMODE=require
 ```
 
 These are the database variables currently consumed by Django.
-Use the connection details supplied by the selected PostgreSQL provider.
+Use the connection details supplied by the selected PostgreSQL provider. For hosted Neon connections, set `DB_SSLMODE=require`; local development defaults to `prefer`.
 
 Never commit a real database connection string.
 
@@ -368,6 +396,36 @@ Before production use, define:
 - Responsibility for restoring data.
 
 A backup strategy is incomplete until restoration has been tested.
+
+### 6.5 Redis Cache Deployment
+
+The production Django configuration uses the built-in
+`django.core.cache.backends.redis.RedisCache` backend and reads its
+connection from the `REDIS_URL` environment variable.
+
+Upstash Redis Free is the selected cache provider for the portfolio
+deployment. Configure its TLS-enabled Redis TCP connection URL:
+
+```env
+REDIS_URL=rediss://default:<UPSTASH_TOKEN>@<UPSTASH_HOST>:<UPSTASH_PORT>
+```
+
+Replace the placeholders with the connection details supplied by Upstash.
+This is an illustrative format, not a real credential. Use the Redis
+connection URL, not the Upstash REST URL or REST token.
+
+Requirements:
+
+- Store the complete URL only in the backend environment.
+- Use the `rediss://` scheme for the TLS connection.
+- Never commit the token or expose it through frontend environment variables.
+- Verify cache connectivity through `GET /api/v1/health/` after configuration.
+- Review provider quotas and connection limits before deployment.
+
+The current Django configuration uses two-second Redis socket connect and
+read timeouts. The readiness endpoint checks both PostgreSQL and the
+configured cache; a cache failure therefore causes readiness to return
+HTTP 503.
 
 ## 7. Gemini API Deployment Configuration
 
@@ -443,8 +501,11 @@ The following table describes expected configuration categories.
 | `DB_PASSWORD`                         | Backend   | Yes     |
 | `DB_HOST`                             | Backend   | No      |
 | `DB_PORT`                             | Backend   | No      |
+| `DB_SSLMODE`                          | Backend   | No      |
 | `DB_CONNECT_TIMEOUT`                  | Backend   | No      |
 | `HEALTH_CHECK_DB_STATEMENT_TIMEOUT_MS` | Backend   | No      |
+| `FIRST_MESSAGE_USER_KEY_VERSION`      | Backend   | No      |
+| `FIRST_MESSAGE_USER_KEY_SECRETS`       | Backend   | Yes     |
 | `REDIS_URL`                           | Backend   | Yes     |
 | `REDIS_SOCKET_CONNECT_TIMEOUT`        | Backend   | No      |
 | `REDIS_SOCKET_TIMEOUT`                | Backend   | No      |
@@ -465,6 +526,8 @@ shared Redis service in production. `VITE_API_BASE_URL` is public
 frontend configuration and must never contain private credentials.
 
 Production secrets must be configured through the hosting platform's protected environment-variable or secret-management interface.
+
+Preserve the existing `FIRST_MESSAGE_USER_KEY_VERSION` and `FIRST_MESSAGE_USER_KEY_SECRETS` configuration when deploying the backend. The active version must exist in the keyring. Do not generate replacement key material during deployment, because changing retained key material can invalidate existing first-message idempotency identities. Keep keyring secret values in protected backend settings only.
 
 ## 10. Deployment Workflow
 

@@ -390,6 +390,16 @@ Do not mark an item Done merely because its documentation has been drafted.
 | NM-097 | Verify production authentication and chat workflows.    | P0       | NM-096         |
 | NM-098 | Verify logging, monitoring, and backup procedures.      | P1       | NM-096         |
 
+**NM-090 completion criteria:**
+
+- Record Vercel Hobby, Render Free, Neon Free, and Upstash Redis Free as the selected portfolio deployment providers.
+- Document each provider's service responsibility and relevant free-tier limitations.
+- Verify compatibility with the frontend build, Gunicorn/WhiteNoise backend, PostgreSQL configuration, and Django Redis cache configuration.
+- Record required environment-variable names, including `DB_SSLMODE` and the first-message keyring settings, and document secret-handling and keyring-preservation boundaries without storing credentials in the repository.
+- Confirm that this selection is for a personal/student portfolio preview and is not a production-readiness approval.
+
+**NM-090 status:** Provider selection documented; accounts, resources, credentials, and deployed connectivity remain unprovisioned and unverified.
+
 **Acceptance criteria:**
 
 - Frontend and backend are deployed.
