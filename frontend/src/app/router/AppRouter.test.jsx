@@ -6,7 +6,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 vi.mock("../../features/auth/services/authService", () => ({
   getCurrentUser: vi.fn(),
@@ -72,11 +72,24 @@ function RouteLocationProbe() {
   const location = useLocation();
 
   return (
-    <output data-testid="current-location">
-      {location.pathname}
-      {location.search}
-      {location.hash}
-    </output>
+    <>
+      <output data-testid="current-location">
+        {location.pathname}
+        {location.search}
+        {location.hash}
+      </output>
+      <RouteNavigationControls />
+    </>
+  );
+}
+
+function RouteNavigationControls() {
+  const navigate = useNavigate();
+
+  return (
+    <button type="button" onClick={() => navigate("/")}>
+      Go home
+    </button>
   );
 }
 
@@ -106,6 +119,15 @@ describe("AppRouter integration", () => {
     invalidateSessionGeneration();
     clearTokens();
     sessionStorage.clear();
+    document.head
+      .querySelectorAll('meta[name="robots"]')
+      .forEach((element) => element.remove());
+
+    const robots = document.createElement("meta");
+    robots.name = "robots";
+    robots.content = "index, follow";
+    document.head.appendChild(robots);
+
     vi.resetAllMocks();
 
     initializeAuthSession.mockResolvedValue({
@@ -214,7 +236,74 @@ describe("AppRouter integration", () => {
     );
   });
 
-  it("redirects the root route to chat for an authenticated user", async () => {
+  it("keeps the public homepage indexable", async () => {
+    renderApplication("/");
+
+    await screen.findByRole("link", { name: /Start exploring/i });
+
+    expect(
+      document.querySelector('meta[name="robots"]').content,
+    ).toBe("index, follow");
+  });
+
+  it.each(["/login", "/register", "/chat", "/settings", "/profile", "/archived"])(
+    "marks the %s route as not indexable",
+    async (route) => {
+      renderApplication(route);
+
+      await waitFor(() => {
+        expect(
+          document.querySelector('meta[name="robots"]').content,
+        ).toBe("noindex, nofollow");
+      });
+    },
+  );
+
+  it("restores indexable metadata when navigating back to the homepage", async () => {
+    renderApplication("/login");
+
+    await screen.findByRole("heading", {
+      name: "Sign in to your workspace",
+    });
+
+    expect(
+      document.querySelector('meta[name="robots"]').content,
+    ).toBe("noindex, nofollow");
+
+    fireEvent.click(screen.getByRole("button", { name: "Go home" }));
+
+    await screen.findByRole("link", { name: /Start exploring/i });
+
+    await waitFor(() => {
+      expect(
+        document.querySelector('meta[name="robots"]').content,
+      ).toBe("index, follow");
+    });
+  });
+
+  it("renders the public landing page for an unauthenticated visitor", async () => {
+    initializeAuthSession.mockResolvedValue({
+      status: "unauthenticated",
+    });
+
+    renderApplication("/");
+
+    await screen.findByRole("link", { name: /Start exploring/i });
+
+    const heading = screen.getByRole("heading", { level: 1 });
+
+    expect(heading.textContent.replace(/\s+/g, "")).toBe(
+      "Giveyourideasroomtobecome.",
+    );
+
+    expect(
+      screen.getByRole("link", { name: /Start exploring/i }),
+    ).not.toBeNull();
+
+    expect(screen.getByTestId("current-location").textContent).toBe("/");
+  });
+
+  it("renders the public landing page for an authenticated visitor", async () => {
     initializeAuthSession.mockResolvedValue({
       status: "authenticated",
       user: {
@@ -225,15 +314,15 @@ describe("AppRouter integration", () => {
 
     renderApplication("/");
 
-    expect(
-      await screen.findByRole("heading", {
-        name: "Chat workspace route",
-      }),
-    ).not.toBeNull();
+    await screen.findByRole("link", { name: /Start exploring/i });
 
-    expect(screen.getByTestId("current-location").textContent).toBe(
-      "/chat",
+    const heading = screen.getByRole("heading", { level: 1 });
+
+    expect(heading.textContent.replace(/\s+/g, "")).toBe(
+      "Giveyourideasroomtobecome.",
     );
+
+    expect(screen.getByTestId("current-location").textContent).toBe("/");
   });
 
   it("renders the not-found page for an unknown route", async () => {
