@@ -32,3 +32,12 @@ frontend/playwright-report/
 frontend/playwright/.cache/
 # Django collected static files (generated during deployment)
 backend/staticfiles/
+
+# Local recovery snapshots and temporary backups
+*.bak
+*.bak.*
+*.bak-*
+*.backup
+*.backup.*
+*-backup*
+*.pre-*
