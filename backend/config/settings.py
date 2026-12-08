@@ -221,6 +221,7 @@ DATABASES = {
         "PORT": env("DB_PORT"),
         "OPTIONS": {
             "connect_timeout": env.int("DB_CONNECT_TIMEOUT", default=2),
+            "sslmode": env("DB_SSLMODE", default="prefer"),
         },
     }
 }
