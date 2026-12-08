@@ -9,3 +9,7 @@ google-genai==3.6.1
 
 # Redis cache backend
 redis==8.2.0
+
+# Production WSGI server and static-file serving
+gunicorn==27.0.1
+whitenoise==6.12.0

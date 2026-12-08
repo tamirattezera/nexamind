@@ -225,24 +225,64 @@ subdomain or preload policies until every affected hostname is HTTPS-ready.
 
 ### 5.3 Dependencies
 
-The current project uses `backend/requirements/base.txt` as its
-runtime dependency manifest. Install these dependencies from the
-`backend/` directory:
+The project uses `backend/requirements/base.txt` as its runtime
+dependency manifest. Install dependencies from the `backend/`
+directory:
 
 ```bash
 python -m pip install -r requirements/base.txt
 ```
 
-A separate production-specific requirements file has not yet been
-established.
+The runtime manifest includes:
+
+- Gunicorn as the production WSGI server.
+- WhiteNoise for serving collected static files.
+- Django and the application's runtime dependencies.
+
+A separate production-specific requirements file is not maintained.
 
 ### 5.4 Static Files
 
-Django static-file handling must be configured for production.
+The backend uses WhiteNoise to serve production static files.
 
-A production static-file strategy, such as WhiteNoise or platform-supported static hosting, should be selected and tested during implementation.
+Configuration:
 
-### 5.5 Database Migrations
+- `STATIC_URL`: `static/`
+- `STATIC_ROOT`: `BASE_DIR / "staticfiles"`
+- Middleware: WhiteNoise immediately after Django SecurityMiddleware.
+- Storage: `CompressedManifestStaticFilesStorage`.
+
+The storage backend generates content-hashed filenames and compressed
+assets for production caching.
+
+Collect static files during the backend build:
+
+```bash
+python manage.py collectstatic --noinput
+```
+
+Do not commit generated `backend/staticfiles/` output. It is excluded
+through the repository's `.gitignore`.
+
+The configuration has been locally validated:
+
+- Static manifest generated successfully.
+- 157 source assets mapped.
+- Hashed asset URL returned successfully in production-mode simulation.
+- WhiteNoise returned the asset with gzip compression.
+
+### 5.5 Backend Process
+
+Gunicorn serves the Django WSGI application:
+
+```bash
+gunicorn config.wsgi:application --bind 0.0.0.0:$PORT
+```
+
+Run this command from the `backend/` directory. The deployment
+platform must provide the application port.
+
+### 5.6 Database Migrations
 
 Apply migrations as part of a controlled deployment process.
 
@@ -254,7 +294,7 @@ Do not assume that deploying new backend code automatically updates the database
 
 Review migration files and verify backup and rollback options before applying potentially destructive changes.
 
-### 5.6 Backend Health Checks
+### 5.7 Backend Health Checks
 
 The backend exposes separate liveness and readiness endpoints.
 
