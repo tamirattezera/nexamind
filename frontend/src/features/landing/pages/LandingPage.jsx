@@ -7,21 +7,21 @@ const capabilities = [
     number: "01",
     title: "Explore ideas",
     description:
-      "Turn questions, rough thoughts, and curiosity into clearer ways forward.",
+      "Ask questions, explore new topics, and use AI conversations to turn rough thoughts into clearer ideas.",
     symbol: "✳",
   },
   {
     number: "02",
     title: "Make progress",
     description:
-      "Work through problems, learn unfamiliar concepts, and develop your next idea.",
+      "Solve problems, understand unfamiliar concepts, and work through challenges with AI assistance.",
     symbol: "↗",
   },
   {
     number: "03",
     title: "Keep your thinking",
     description:
-      "Return to your conversations and pick up where your thinking left off.",
+      "Save your conversations and return to previous ideas whenever you're ready to continue.",
     symbol: "⌘",
   },
 ];
@@ -68,8 +68,9 @@ function LandingPage() {
           </h1>
 
           <p className="landing-hero-description">
-            A thoughtful AI workspace for the questions you ask, the problems
-            you solve, and the ideas you haven't finished exploring.
+            NexaMind is an AI-powered workspace where you can explore ideas,
+            ask questions, solve problems, learn new concepts, and turn
+            conversations into meaningful work.
           </p>
 
           <div className="landing-hero-actions">
@@ -168,8 +169,8 @@ function LandingPage() {
             <h2>Make space for <span>what's next.</span></h2>
           </div>
           <p>
-            From the first question to the next big idea, keep your thinking
-            moving.
+            An AI workspace for exploring ideas, solving problems, learning,
+            and keeping your conversations organized.
           </p>
         </div>
 
