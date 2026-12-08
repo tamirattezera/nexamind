@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { register } from "../services/authService";
 import BrandMark from "../../../components/brand/BrandMark";
+import PasswordVisibilityToggle from "../components/PasswordVisibilityToggle";
 
 function getRegistrationErrors(error) {
   const data = error.response?.data;
@@ -34,6 +35,8 @@ function RegisterPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showPasswordConfirm, setShowPasswordConfirm] = useState(false);
   const [errors, setErrors] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRegistered, setIsRegistered] = useState(false);
@@ -129,21 +132,29 @@ function RegisterPage() {
 
           <div className="auth-field">
             <label htmlFor="register-password">Password</label>
-            <input
-              id="register-password"
-              name="password"
-              type="password"
-              autoComplete="new-password"
-              placeholder="Create a password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-              disabled={isSubmitting}
-              aria-invalid={Boolean(errors.password)}
-              aria-describedby={
-                errors.password ? "register-password-error" : undefined
-              }
-            />
+            <div className="auth-password-input">
+              <input
+                id="register-password"
+                name="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="new-password"
+                placeholder="Create a password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                required
+                disabled={isSubmitting}
+                aria-invalid={Boolean(errors.password)}
+                aria-describedby={
+                  errors.password ? "register-password-error" : undefined
+                }
+              />
+              <PasswordVisibilityToggle
+                visible={showPassword}
+                onToggle={() => setShowPassword((current) => !current)}
+                disabled={isSubmitting}
+                field="password"
+              />
+            </div>
             {errors.password && (
               <p className="auth-field-error" id="register-password-error">
                 {errors.password}
@@ -153,23 +164,33 @@ function RegisterPage() {
 
           <div className="auth-field">
             <label htmlFor="register-password-confirm">Confirm password</label>
-            <input
-              id="register-password-confirm"
-              name="password_confirm"
-              type="password"
-              autoComplete="new-password"
-              placeholder="Enter your password again"
-              value={passwordConfirm}
-              onChange={(event) => setPasswordConfirm(event.target.value)}
-              required
-              disabled={isSubmitting}
-              aria-invalid={Boolean(errors.password_confirm)}
-              aria-describedby={
-                errors.password_confirm
-                  ? "register-confirm-error"
-                  : undefined
-              }
-            />
+            <div className="auth-password-input">
+              <input
+                id="register-password-confirm"
+                name="password_confirm"
+                type={showPasswordConfirm ? "text" : "password"}
+                autoComplete="new-password"
+                placeholder="Enter your password again"
+                value={passwordConfirm}
+                onChange={(event) => setPasswordConfirm(event.target.value)}
+                required
+                disabled={isSubmitting}
+                aria-invalid={Boolean(errors.password_confirm)}
+                aria-describedby={
+                  errors.password_confirm
+                    ? "register-confirm-error"
+                    : undefined
+                }
+              />
+              <PasswordVisibilityToggle
+                visible={showPasswordConfirm}
+                onToggle={() =>
+                  setShowPasswordConfirm((current) => !current)
+                }
+                disabled={isSubmitting}
+                field="second password"
+              />
+            </div>
             {errors.password_confirm && (
               <p className="auth-field-error" id="register-confirm-error">
                 {errors.password_confirm}

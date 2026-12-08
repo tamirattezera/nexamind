@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import useAuth from "../hooks/useAuth";
 import BrandMark from "../../../components/brand/BrandMark";
+import PasswordVisibilityToggle from "../components/PasswordVisibilityToggle";
 
 function getLoginErrorMessage(error) {
   const status = error.response?.status;
@@ -61,6 +62,7 @@ function LoginPage() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
 
   async function handleSubmit(event) {
@@ -122,17 +124,25 @@ function LoginPage() {
 
           <div className="auth-field">
             <label htmlFor="login-password">Password</label>
-            <input
-              id="login-password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              placeholder="Enter your password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-              disabled={isAuthenticating}
-            />
+            <div className="auth-password-input">
+              <input
+                id="login-password"
+                name="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                required
+                disabled={isAuthenticating}
+              />
+              <PasswordVisibilityToggle
+                visible={showPassword}
+                onToggle={() => setShowPassword((current) => !current)}
+                disabled={isAuthenticating}
+                field="password"
+              />
+            </div>
           </div>
 
           {errorMessage && (
