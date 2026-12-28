@@ -280,105 +280,163 @@ The exact redirect and token lifecycle behavior depends on the final authenticat
 
 ### 8.1 Authentication Feature
 
-Location: `features/auth/`
+The authentication feature is responsible for registration, login, session initialization, token refresh, logout, and current-user profile operations. Its implementation is organized under `features/auth/`, with authentication state exposed to the application through `AuthContext` and `AuthProvider`.
 
-Responsibilities:
+**Session state**
 
-- Registration form.
-- Login form.
-- Form validation.
-- Authentication API communication.
-- Authentication-related loading and error states.
-- Logout interaction.
-- Coordination with application authentication state.
+`AuthProvider` exposes four session states:
 
-The authentication feature does not decide backend permissions.
+- `initializing`: the application is restoring or checking the existing session.
+- `authenticated`: the current user has been successfully identified.
+- `unauthenticated`: no valid authenticated session is available.
+- `initialization_error`: session initialization could not complete because of a service or network failure.
 
-### 8.2 Chat Feature
+The provider also exposes authentication operations, the current user, an authentication-in-progress flag, and a retry action for failed initialization.
 
-Location: `features/chat/`
+**Session restoration**
 
-The chat feature owns the conversation workspace's message presentation,
-history retrieval, and message-submission interactions.
+`initializeAuthSession()` coordinates initialization through a shared promise to avoid duplicate concurrent initialization. If an access token is unavailable but a refresh token exists, it attempts token refresh before requesting the current user. A definitive unauthorized response results in an unauthenticated state; other failures are represented as initialization errors.
+
+**Token storage and lifecycle**
+
+- The access token is held in JavaScript module memory and is not persisted across page reloads.
+- The refresh token is stored in `sessionStorage` under `nexamind_refresh_token`.
+- Successful refresh operations replace both tokens.
+- Refresh requests use a standalone Axios request rather than the shared API client, avoiding recursive response-interceptor behavior.
+
+**Refresh coordination and stale-session protection**
+
+`refreshSession` deduplicates concurrent refresh operations by session generation. The API client associates requests with the active generation and rejects stale requests or responses after that generation has been invalidated. Eligible unauthorized requests can trigger a refresh and retry the original request once.
+
+**Login and logout**
+
+Login starts a new session generation, validates the returned token values, stores the tokens, and retrieves the current user before marking the session authenticated. Superseded operations cannot update the active session.
+
+Logout invalidates the active generation and clears local credentials immediately. It then attempts server-side revocation through `POST /auth/logout/` using the captured tokens, waiting for an already-running refresh when necessary. Revocation is best-effort; the client reports whether confirmation was received.
+
+**Profile and session events**
+
+The feature supports retrieving and updating the current user. Profile updates are applied only when the session generation remains active. Authentication session events communicate expiration and temporary unavailability to the provider, which updates the application session state accordingly.
+
+**Implementation boundary**
+
+Authentication state and token lifecycle are managed by the frontend authentication feature, while credential validation, token issuance, refresh-token rotation, and server-side revocation remain backend responsibilities. Client-side route guards and session state do not replace backend authorization.
+
+### 8.2 Chat and Conversation Management Feature
+
+The chat feature owns message interaction and conversation lifecycle operations. Its implementation is organized under `features/chat/`; active and archived conversation management are not separate frontend features.
+
+#### Chat page and message history
+
+`ChatPage` renders one of two experiences according to the optional `conversationId` route parameter:
+
+- Without a conversation ID, it renders the welcome experience and first-message submission flow.
+- With a conversation ID, it renders the conversation experience, keyed by that ID so switching conversations resets conversation-specific component state.
+
+The first-message flow calls `createFirstMessage`. After a successful response containing a conversation ID, the page notifies the application layout that a conversation was created and navigates to `/chat/:conversationId`.
+
+`useMessageHistory` owns the currently displayed conversation history. It retrieves the initial message collection and supports cursor-based retrieval of older messages, requesting up to 30 messages per older-history page. It uses request identity, conversation identity checks, and abort signals to prevent stale requests from updating the active view. Message merging and appending deduplicate records by message ID. An older-page failure preserves the messages already loaded.
+
+`MessageHistory` presents the messages and history-loading states. `MessageItem` renders individual messages, while `MessageComposer` provides the message-entry interface.
+
+#### Message submission and retry behavior
+
+The feature has separate submission hooks for creating the first message and sending subsequent messages:
+
+- `useFirstMessageSubmission` handles creation of a conversation from its first message.
+- `useMessageSubmission` handles messages sent to an existing conversation.
+
+Both flows generate an idempotency key for a new submission and send it through the `Idempotency-Key` request header. A successful HTTP 200 or 201 response represents a completed submission. HTTP 202 is represented as a processing state rather than as a completed response.
+
+When retrying a pending submission, the hook reuses the original content and idempotency key. This allows the backend to recognize a retry as the same logical operation instead of treating it as a new submission. Unexpected responses and request failures are represented through the hook's error state.
+
+Submission coordination, pending content, and idempotency keys are held in component-level memory. They are not durably persisted by these hooks, so a page reload or component teardown does not provide guaranteed recovery of a pending submission. Changing conversations invalidates the previous hook attempt and prevents its stale result from being applied to the new conversation. This frontend behavior does not itself guarantee cancellation of work already executing on the backend.
+
+#### Active conversation management
+
+`AppLayout` hosts the sidebar and conversation navigation interface. It owns the conversation search input and a refresh key, then passes the search query and refresh key to `ConversationList`. It also exposes conversation-created and conversation-restored callbacks through the outlet context. The layout coordinates navigation and refresh; it does not own conversation persistence or make conversation API requests itself.
+
+`ConversationList` manages the active conversation list and its user actions:
+
+- Retrieves active conversations through `getConversations`.
+- Sends normalized search queries to the backend after a 250 ms delay.
+- Loads additional results through page-based pagination.
+- Pins and unpins conversations, keeping pinned entries ahead of unpinned entries in the displayed list.
+- Renames conversations after trimming the title and enforcing a 255-character limit.
+- Archives conversations and removes them from the active list.
+- Permanently deletes conversations after user confirmation.
+- Returns to `/chat` when the currently open conversation is archived or deleted.
+- Presents loading, empty, search-empty, retry, and action-error states.
+
+#### Archived conversation management
+
+`ArchivedConversationsPage` retrieves archived records separately from the active list and supports page-based loading of additional records. It allows a conversation to be restored or permanently deleted.
+
+Restoration updates the conversation with `is_archived: false`, removes it from the archived list, and notifies `AppLayout` so the active conversation list can refresh. Deletion requires explicit confirmation and permanently removes the item through the conversation service.
+
+The archived page prevents overlapping load-more requests and avoids applying asynchronous results after unmount. Its current pagination implementation appends the returned page; it does not explicitly deduplicate archived records by ID.
+
+#### Conversation service and API boundary
+
+`conversationService.js` centralizes the chat and conversation HTTP operations. It uses the shared Axios API client rather than issuing requests directly from the page components.
+
+| Operation | HTTP request |
+|---|---|
+| Retrieve active conversations and search | `GET /conversations/` |
+| Retrieve archived conversations | `GET /conversations/archived/` |
+| Update conversation properties | `PATCH /conversations/{id}/` |
+| Permanently delete a conversation | `DELETE /conversations/{id}/` |
+| Retrieve conversation messages | `GET /conversations/{id}/messages/` |
+| Create a conversation with its first message | `POST /conversations/first-message/` |
+| Submit a message to an existing conversation | `POST /conversations/{id}/messages/` |
+
+Active and archived list requests use page-based pagination with a default page size of 20. Message-history retrieval uses cursor-based pagination, with a default page size of 30. Message submission requests include an idempotency key.
+
+The backend remains authoritative for conversation ownership, persistence, message storage, and authorization. Frontend list state and message history are working UI state, not the source of truth. The shared API client applies the authentication and session-handling behavior described in Section 8.1.
+
+#### Interaction and accessibility behavior
+
+The inspected chat implementation includes loading and submission status states, announcements for relevant asynchronous history and error states, and focus handling when a submission fails. The composer supports Enter to submit and Shift+Enter for a newline, while accounting for IME composition. Conversation-list actions support keyboard navigation and Escape-to-close behavior. Deletion uses a native confirmation dialog.
+
+These are documented implementation behaviors, not a claim that the entire application has passed a comprehensive accessibility audit.
+
+### 8.3 Profile Feature
+
+Location: `features/profile/`
+
+`ProfilePage` provides the account profile form and reads the current user
+and `updateUser` operation from the authentication context.
 
 Implemented responsibilities:
 
-- `ChatPage` selects the welcome state or the active conversation workspace.
-- `MessageHistory` renders chronological messages and older-history controls.
-- `MessageItem` presents individual user and assistant messages.
-- `MessageComposer` manages the editable draft and submission feedback.
-- `useMessageHistory` coordinates initial retrieval, cursor pagination,
-  deduplication, request cancellation, and stale-response protection.
-- `useMessageSubmission` coordinates submission state, idempotency keys,
-  safe retries, and stale-response protection.
-- `conversationService` provides message-history and message-submission
-  API operations.
+- Display the user's first name, last name, and email address.
+- Edit first and last name.
+- Trim submitted names before updating the profile.
+- Enforce the frontend input length limit of 150 characters per name.
+- Display saving, success, and error states.
+- Keep the email address read-only in the current interface.
 
-The history hook owns history-loading state, including the next cursor,
-whether older messages are available, and pagination errors. Existing
-messages remain available when an older-page request fails.
-
-The submission hook retains the original content and idempotency key while
-a submission is pending or requires retry. A confirmed successful response
-is integrated into history without duplicating messages.
-
-### First-Message Creation
-
-- The welcome state uses the existing `MessageComposer` to collect the
-  initial prompt.
-- `useFirstMessageSubmission` coordinates first-message creation through
-  `conversationService.createFirstMessage`.
-- The service calls `POST /conversations/first-message/` with the prompt
-  content and an `Idempotency-Key` UUID v4.
-- A retry must reuse the original prompt and idempotency key. It must not
-  create a new operation key for the same pending operation.
-- A `202 Accepted` response keeps the submission in a processing state.
-  The user can check again using the same key without losing the draft.
-- A confirmed `200 OK` or `201 Created` response provides the persisted
-  conversation and messages. The frontend refreshes the conversation
-  sidebar and navigates to the created conversation.
-- Failed submissions preserve the prompt and operation identity for safe
-  retry. Editing the prompt starts a new operation with a new key.
-- First-message creation is distinct from submitting a message to an
-  existing conversation. Existing-conversation submission continues to
-  use `useMessageSubmission`.
-
-Submission state and unsent draft content are held in frontend memory.
-They are not persisted across a page reload in this implementation.
-
-The frontend does not treat cancellation of a client request as cancellation
-of backend generation. Submission responses from a conversation that is no
-longer active must not update the newly selected conversation.
-
-The chat feature must not independently implement its own HTTP client.
-
-### 8.3 Conversations Feature
-
-Location: `features/conversations/`
-
-Responsibilities:
-
-- Conversation sidebar.
-- Conversation list.
-- Create conversation.
-- Select conversation.
-- Rename conversation.
-- Delete conversation.
-- Empty conversation state.
-
-Conversation operations must communicate with the backend rather than treating frontend state as permanent storage.
+Profile updates are coordinated through `AuthProvider` rather than a
+separate profile API client. The authentication layer remains responsible
+for synchronizing the updated user with application authentication state.
 
 ### 8.4 Settings Feature
 
 Location: `features/settings/`
 
-Responsibilities may include:
+`SettingsPage` currently provides a workspace preferences entry point and
+a Data Controls section.
 
-- Conversation-specific custom instruction editing.
-- Relevant user-facing preferences.
-- Settings-related form validation and API operations.
+Implemented responsibilities:
 
-Custom instructions belong to conversations in the initial product model. The frontend should make that relationship clear in its interface.
+- Explain the conversation-history and archived-content controls.
+- Provide navigation to `/archived` for viewing, restoring, or deleting
+  archived conversations.
+
+The current Settings page does not implement a custom-instructions editor,
+a general preferences persistence service, or independent settings API
+operations. Archived conversation operations remain owned by the chat
+feature.
 
 ## 9. Component Architecture
 
