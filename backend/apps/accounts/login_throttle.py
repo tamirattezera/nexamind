@@ -4,7 +4,8 @@ import math
 import time
 
 from django.conf import settings
-from django.core.cache import cache
+from django.core.cache import cache, caches
+from django.core.cache.backends.redis import RedisCache
 
 
 LOGIN_FAILURE_LIMIT = 5
@@ -41,6 +42,37 @@ def _cache_operation(operation):
         ) from error
 
 
+_REDIS_INCREMENT_SCRIPT = """
+local current = redis.call('GET', KEYS[1])
+
+if not current then
+    redis.call('SET', KEYS[1], 1, 'EX', ARGV[1])
+    return 1
+end
+
+local count = redis.call('INCR', KEYS[1])
+
+if redis.call('PTTL', KEYS[1]) == -1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+
+return count
+"""
+
+
+def _increment_redis_counter(key):
+    backend = caches["default"]
+    redis_key = backend.make_and_validate_key(key)
+    client = backend._cache.get_client(redis_key, write=True)
+
+    return client.eval(
+        _REDIS_INCREMENT_SCRIPT,
+        1,
+        redis_key,
+        LOGIN_FAILURE_WINDOW_SECONDS,
+    )
+
+
 def get_login_cooldown(email, ip_address):
     _, cooldown_key = _cache_keys(email, ip_address)
 
@@ -69,6 +101,12 @@ def record_failed_login(email, ip_address):
     failure_key, cooldown_key = _cache_keys(email, ip_address)
 
     def increment_counter():
+        backend = caches["default"]
+
+        if isinstance(backend, RedisCache):
+            return _increment_redis_counter(failure_key)
+
+        # LocMemCache and other non-Redis development backends.
         if cache.add(
             failure_key,
             1,
@@ -79,7 +117,6 @@ def record_failed_login(email, ip_address):
         try:
             return cache.incr(failure_key)
         except ValueError:
-            # The counter may have expired between add() and incr().
             if cache.add(
                 failure_key,
                 1,
