@@ -38,6 +38,8 @@ FIRST_MESSAGE_USER_KEY_SECRETS = env.json(
     "FIRST_MESSAGE_USER_KEY_SECRETS",
     default={},
 )
+# Trust the original HTTPS scheme forwarded by the trusted proxy.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool("DJANGO_DEBUG", default=False)
