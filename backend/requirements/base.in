@@ -1,0 +1,16 @@
+Django==6.1.4
+psycopg[binary]==3.3.8
+django-environ==0.14.0
+django-cors-headers==4.9.0
+
+djangorestframework==3.18.3
+djangorestframework-simplejwt==5.5.1
+
+google-genai==3.6.1
+
+# Redis cache backend
+redis==8.2.0
+
+# Production WSGI server and static-file serving
+gunicorn==27.0.1
+whitenoise==6.12.0
